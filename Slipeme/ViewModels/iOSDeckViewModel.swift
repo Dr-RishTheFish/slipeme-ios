@@ -429,18 +429,7 @@ public final class iOSDeckViewModel {
 
         Task { [weak self] in
             do {
-                let assetFetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
-                let albumFetch = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumID], options: nil)
-                guard let asset = assetFetch.firstObject,
-                      let album = albumFetch.firstObject else {
-                    throw PhotoSortError.assetOrAlbumUnavailable
-                }
-
-                try await PHPhotoLibrary.shared().performChanges {
-                    guard let changeRequest = PHAssetCollectionChangeRequest(for: album) else { return }
-                    changeRequest.addAssets([asset] as NSArray)
-                }
-
+                try await Self.addPhotoAsset(assetID, toAlbumID: albumID)
                 guard let self else { return }
                 await self.finishAlbumAddition(item: item, albumID: albumID)
             } catch {
@@ -466,21 +455,9 @@ public final class iOSDeckViewModel {
 
         Task { [weak self] in
             do {
-                let assetFetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
-                guard let asset = assetFetch.firstObject else {
-                    throw PhotoSortError.assetOrAlbumUnavailable
-                }
-
-                let albumIDBox = AlbumIdentifierBox()
-                try await PHPhotoLibrary.shared().performChanges {
-                    let createRequest = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: trimmedTitle)
-                    let placeholder = createRequest.placeholderForCreatedAssetCollection
-                    albumIDBox.id = placeholder.localIdentifier
-                    createRequest.addAssets([asset] as NSArray)
-                }
-
+                let createdAlbumID = try await Self.createPhotoAlbum(titled: trimmedTitle, addingAssetID: assetID)
                 guard let self else { return }
-                await self.finishAlbumAddition(item: item, albumID: albumIDBox.id)
+                await self.finishAlbumAddition(item: item, albumID: createdAlbumID)
             } catch {
                 guard let self else { return }
                 self.lastError = error.localizedDescription
@@ -528,17 +505,8 @@ public final class iOSDeckViewModel {
 
             if let assetID = item.phAssetLocalIdentifier {
                 Task { [weak self] in
-                    let assetFetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
-                    let albumFetch = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumID], options: nil)
-                    guard let asset = assetFetch.firstObject,
-                          let album = albumFetch.firstObject else {
-                        return
-                    }
                     do {
-                        try await PHPhotoLibrary.shared().performChanges {
-                            guard let changeRequest = PHAssetCollectionChangeRequest(for: album) else { return }
-                            changeRequest.removeAssets([asset] as NSArray)
-                        }
+                        try await Self.removePhotoAsset(assetID, fromAlbumID: albumID)
                     } catch {
                         guard let self else { return }
                         self.lastError = error.localizedDescription
@@ -604,22 +572,13 @@ public final class iOSDeckViewModel {
 
             if !photoItems.isEmpty {
                 let photoIdentifiers = photoItems.compactMap(\.phAssetLocalIdentifier)
-                let assetsToDelete = PHAsset.fetchAssets(withLocalIdentifiers: photoIdentifiers, options: nil)
-                if assetsToDelete.count > 0 {
-                    do {
-                        try await PHPhotoLibrary.shared().performChanges {
-                            PHAssetChangeRequest.deleteAssets(assetsToDelete)
-                        }
-                        for item in photoItems {
-                            trashedIDs.insert(item.id)
-                        }
-                    } catch {
-                        failures.append("Photos: \(error.localizedDescription)")
-                    }
-                } else {
+                do {
+                    _ = try await Self.deletePhotoAssets(withLocalIdentifiers: photoIdentifiers)
                     for item in photoItems {
                         trashedIDs.insert(item.id)
                     }
+                } catch {
+                    failures.append("Photos: \(error.localizedDescription)")
                 }
             }
 
@@ -892,5 +851,70 @@ public final class iOSDeckViewModel {
             return true
         }
         return false
+    }
+
+    // MARK: - Nonisolated PhotoKit Mutations
+
+    /// Runs PhotoKit change blocks completely off `@MainActor` so Swift 6 concurrency does not assert main-queue isolation on PhotoKit's background transaction queue.
+    nonisolated private static func deletePhotoAssets(withLocalIdentifiers identifiers: [String]) async throws -> Bool {
+        guard !identifiers.isEmpty else { return false }
+        return try await Task.detached(priority: .userInitiated) {
+            let assetsToDelete = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+            guard assetsToDelete.count > 0 else { return false }
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(assetsToDelete)
+            }
+            return true
+        }.value
+    }
+
+    nonisolated private static func addPhotoAsset(_ assetID: String, toAlbumID albumID: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let assetFetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
+            let albumFetch = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumID], options: nil)
+            guard let asset = assetFetch.firstObject,
+                  let album = albumFetch.firstObject else {
+                throw PhotoSortError.assetOrAlbumUnavailable
+            }
+
+            try await PHPhotoLibrary.shared().performChanges {
+                guard let changeRequest = PHAssetCollectionChangeRequest(for: album) else { return }
+                changeRequest.addAssets([asset] as NSArray)
+            }
+        }.value
+    }
+
+    nonisolated private static func createPhotoAlbum(titled title: String, addingAssetID assetID: String) async throws -> String? {
+        try await Task.detached(priority: .userInitiated) {
+            let assetFetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
+            guard let asset = assetFetch.firstObject else {
+                throw PhotoSortError.assetOrAlbumUnavailable
+            }
+
+            let albumIDBox = AlbumIdentifierBox()
+            try await PHPhotoLibrary.shared().performChanges {
+                let createRequest = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                let placeholder = createRequest.placeholderForCreatedAssetCollection
+                albumIDBox.id = placeholder.localIdentifier
+                createRequest.addAssets([asset] as NSArray)
+            }
+            return albumIDBox.id
+        }.value
+    }
+
+    nonisolated private static func removePhotoAsset(_ assetID: String, fromAlbumID albumID: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let assetFetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
+            let albumFetch = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumID], options: nil)
+            guard let asset = assetFetch.firstObject,
+                  let album = albumFetch.firstObject else {
+                return
+            }
+
+            try await PHPhotoLibrary.shared().performChanges {
+                guard let changeRequest = PHAssetCollectionChangeRequest(for: album) else { return }
+                changeRequest.removeAssets([asset] as NSArray)
+            }
+        }.value
     }
 }
