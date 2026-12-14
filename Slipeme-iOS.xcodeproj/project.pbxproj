@@ -17,11 +17,13 @@
 		50B98507B72CA755553E77D8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2A1608A98F57A27ADED448B9 /* Assets.xcassets */; };
 		63950EBE24DA39B782571472 /* SlipemeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 569B1A27DF11490E481995DC /* SlipemeApp.swift */; };
 		63A68A82F0614D6E8AFEBF17 /* PhotoLibraryScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 613016D8E1645AADB0DE259E /* PhotoLibraryScanner.swift */; };
+		7EA781C740614736F0FDEA1B /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 47148301B4B2736095E0B532 /* LICENSE */; };
 		7FE710000C5B033101265D33 /* iOSDeckViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C18EC86EC19727241A54DA7 /* iOSDeckViewModel.swift */; };
 		923C7A76F0BEB79AEBE64C54 /* QuickSortSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDC275B962C01815A21DFB5E /* QuickSortSheet.swift */; };
 		9AC51AF92713586B9612F2D4 /* iOSCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8A4845F7E9DAAFCB448559 /* iOSCardView.swift */; };
 		A1C27E6EB721E5B40FD27FA6 /* AirPodsAndHeadGestureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 535F2CAF44355DDDD9598681 /* AirPodsAndHeadGestureTests.swift */; };
 		A9525F6A797CE995A1F939B7 /* HeadGestureClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65D486A020AD4097202591E1 /* HeadGestureClassifier.swift */; };
+		B36689D628FB5D275805F000 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3AF1A62FB5383EEE79C9281E /* PrivacyInfo.xcprivacy */; };
 		C99FC5AD653C2711ABB4BD7B /* iOSSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5637D152096ABFD9F8BD7C1 /* iOSSessionStore.swift */; };
 		E8E58D2F1D52ACCC52270AD6 /* CleanableItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42E2C1CD634835557FC03D5C /* CleanableItem.swift */; };
 		EC48170A7D47E7CD8CBB9F10 /* SmartPhotoAndFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940B9AEE32411B30A9A14231 /* SmartPhotoAndFileTests.swift */; };
@@ -45,7 +47,9 @@
 		21902F524FA154A9017D1C8F /* Slipeme-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "Slipeme-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		2A1608A98F57A27ADED448B9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3AE8F5600A69E2D51F2FF39C /* TrashQueueSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashQueueSheet.swift; sourceTree = "<group>"; };
+		3AF1A62FB5383EEE79C9281E /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		42E2C1CD634835557FC03D5C /* CleanableItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanableItem.swift; sourceTree = "<group>"; };
+		47148301B4B2736095E0B532 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		535F2CAF44355DDDD9598681 /* AirPodsAndHeadGestureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPodsAndHeadGestureTests.swift; sourceTree = "<group>"; };
 		569B1A27DF11490E481995DC /* SlipemeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlipemeApp.swift; sourceTree = "<group>"; };
 		5C18EC86EC19727241A54DA7 /* iOSDeckViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSDeckViewModel.swift; sourceTree = "<group>"; };
@@ -79,6 +83,7 @@
 		7F759A68BDBCD6347DE0E0A2 = {
 			isa = PBXGroup;
 			children = (
+				47148301B4B2736095E0B532 /* LICENSE */,
 				CD78A5F3426C790F32C4B8DE /* Slipeme */,
 				D1CD83858435581DECFA6B27 /* SlipemeTests */,
 				A9DF2DE69C393DD0BEEF3F42 /* Products */,
@@ -106,6 +111,7 @@
 			isa = PBXGroup;
 			children = (
 				2A1608A98F57A27ADED448B9 /* Assets.xcassets */,
+				3AF1A62FB5383EEE79C9281E /* PrivacyInfo.xcprivacy */,
 				569B1A27DF11490E481995DC /* SlipemeApp.swift */,
 				00B56573D202DE5C07B84E22 /* Models */,
 				BC01AF8D53E0D31EB4EB8CF3 /* ViewModels */,
@@ -214,6 +220,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				50B98507B72CA755553E77D8 /* Assets.xcassets in Resources */,
+				7EA781C740614736F0FDEA1B /* LICENSE in Resources */,
+				B36689D628FB5D275805F000 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -291,9 +299,9 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Slipeme;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Slipeme uses the front camera locally on-device to detect head nods and shakes in Hands-Free Mode when AirPods aren't connected. No video is ever recorded or stored.";
-				INFOPLIST_KEY_NSMotionUsageDescription = "Slipeme uses AirPods head-tracking motion locally on-device in Hands-Free Mode. No motion data is ever stored or shared.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Slipeme scans your photo library locally on-device so you can swipe to keep or stage duplicates, screenshots, and large videos for removal.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Slipeme analyzes face landmarks on this device to detect nods and shakes in Hands-Free mode. Video is not saved. Calibration saves gesture thresholds and a date.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "Slipeme uses AirPods motion on this device to detect nods and shakes. Calibration saves thresholds and a date, not raw samples.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Slipeme reads photos and videos for review, adds items to albums you choose and deletes items you confirm. Previews may download from iCloud.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -436,9 +444,9 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Slipeme;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Slipeme uses the front camera locally on-device to detect head nods and shakes in Hands-Free Mode when AirPods aren't connected. No video is ever recorded or stored.";
-				INFOPLIST_KEY_NSMotionUsageDescription = "Slipeme uses AirPods head-tracking motion locally on-device in Hands-Free Mode. No motion data is ever stored or shared.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Slipeme scans your photo library locally on-device so you can swipe to keep or stage duplicates, screenshots, and large videos for removal.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Slipeme analyzes face landmarks on this device to detect nods and shakes in Hands-Free mode. Video is not saved. Calibration saves gesture thresholds and a date.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "Slipeme uses AirPods motion on this device to detect nods and shakes. Calibration saves thresholds and a date, not raw samples.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Slipeme reads photos and videos for review, adds items to albums you choose and deletes items you confirm. Previews may download from iCloud.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

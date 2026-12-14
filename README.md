@@ -6,13 +6,15 @@
 
 # Slipeme for iPhone
 
-**Tinder-style cleanup for your iPhone Photos, Videos & Files — with AirPods gyro head-gesture controls.**
+**Card-based cleanup for your iPhone Photos, Videos & Files — with AirPods gyro head-gesture controls.**
 
-[![Platform: iOS 18+](https://img.shields.io/badge/iOS-18.0%2B-111827?style=flat-square&logo=apple&logoColor=white)](https://github.com/Dr-RishTheFish/slipeme-ios)
+[![Platform: iOS 18+](https://img.shields.io/badge/iOS-18.0%2B-111827?style=flat-square)](https://github.com/Dr-RishTheFish/slipeme-ios)
 [![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
-[![Tests: 8 Passing](https://img.shields.io/badge/Tests-8%20Passing-16A34A?style=flat-square)](#running-tests)
-[![Mac Sibling](https://img.shields.io/badge/macOS-Slipeme-374151?style=flat-square&logo=apple&logoColor=white)](https://github.com/Dr-RishTheFish/slipeme)
+[![Tests: 10 Passing](https://img.shields.io/badge/Tests-10%20Passing-16A34A?style=flat-square)](#running-tests)
+[![Mac Sibling](https://img.shields.io/badge/macOS-Slipeme-374151?style=flat-square)](https://github.com/Dr-RishTheFish/slipeme)
 [![License: MIT](https://img.shields.io/badge/License-MIT-374151?style=flat-square)](LICENSE)
+
+[Privacy and safe use](PRIVACY.md) · [License](LICENSE)
 
 </div>
 
@@ -31,7 +33,7 @@ Wearing **AirPods**? Turn on **Hands-Free Mode** and nod or shake your head usin
 - **Tactile Swipes, Tint & iOS Haptics** — Smooth 3-card spring stack with progressive coral/emerald card washes, `2pt` glowing threshold borders, and `UIImpactFeedbackGenerator` detents when crossing the commit boundary.
 - **Hands-Free AirPods Gyro + Camera Fallback** — Uses `CoreMotion` `CMHeadphoneMotionManager` whenever Spatial AirPods are connected (works even with your phone resting on a desk or in dim light), and seamlessly falls back to front-camera `Vision` face tracking when AirPods disconnect.
 - **Inline Video, Live Photo & Multi-Page PDF Peek** — Scrub videos/audio right inside cards (`AVPlayer`), flip PDF pages (`< 1 / N >` via `PDFKit`), inspect folders (**Folder Peek**), or tap **QuickLook** (`QLPreviewController`).
-- **Quick Sort Sheet (`↓`) & Pairwise Archive Cleanup** — Swipe down to add photos to existing/new Photo Albums or move Files into organized folders, or tap **`Keep "folder/" & Stage .zip`**—all reversible via **Undo**.
+- **Quick Sort Sheet (`↓`) & Pairwise Archive Cleanup** — Swipe down to add photos to existing/new Photo Albums or move Files into organized folders, or tap **`Keep "folder/" & Stage .zip`**—with **Undo** available when possible.
 - **Safe Trash Queue** — Photos move to iOS **Recently Deleted** (`PHAssetChangeRequest.deleteAssets`) and Files move to **Trash** (`FileManager.trashItem`) only after you confirm.
 
 ---
@@ -116,12 +118,12 @@ Slipeme/
 ```
 ---
 
-## Privacy
+## Privacy and safe use
 
-All photo scanning, file inspection, AirPods `CoreMotion` attitude processing, and camera `Vision` face tracking run **100% locally on-device**. Slipeme makes zero network calls and never saves or transmits images, files, motion samples, or camera frames.
+Read the [privacy and use notice](PRIVACY.md) before enabling Hands-Free or changing files. The apps process camera and motion input on device. Local preferences include kept-item history, recent destinations and optional calibration thresholds. Cloud providers can retrieve previews and sync deletions. The separate website demo uses MediaPipe, which reports usage and performance metrics to Google.
 
----
+**Back up important items and review the entire queue.** Gestures and duplicate suggestions can be wrong. Moves and album edits can happen immediately. Undo and recovery are not guaranteed.
 
 ## License
 
-MIT © 2026 [Rishab Ohri](https://github.com/Dr-RishTheFish) — see [LICENSE](LICENSE).
+Original Slipeme code and documentation are available under the [MIT license](LICENSE) © 2026 Rishab Ohri. Keep the copyright and permission notice with copies or substantial portions. See [third-party notices](https://github.com/Dr-RishTheFish/slipeme/blob/main/THIRD_PARTY.md) for website dependencies, media credits and trademarks.

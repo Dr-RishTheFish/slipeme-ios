@@ -428,7 +428,7 @@ struct ContentView: View {
                 Text("Triage Your Photo Library")
                     .font(.title3.weight(.semibold))
 
-                Text("Surface screenshots, burst look-alikes, and large videos on-device. Nothing leaves your phone until you confirm.")
+                Text("Surface screenshots, burst look-alikes, and large videos on-device. Previews may download from iCloud. Deletions can sync across devices.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
