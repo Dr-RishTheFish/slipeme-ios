@@ -5,10 +5,13 @@ import Foundation
 import Observation
 import Vision
 
-/// Unified Hands-Free head-gesture service supporting AirPods CoreMotion gyro with front-camera Vision fallback.
+/// Unified Hands-Free head-gesture service supporting AirPods CoreMotion gyro with front-camera Vision landmarks fallback.
 @MainActor
 @Observable
 public final class UnifiedHeadPoseService {
+    private static let cameraCalibrationKey = "com.slipeme.ios.calibration.camera"
+    private static let airPodsCalibrationKey = "com.slipeme.ios.calibration.airpods"
+
     public var isEnabled: Bool = false
     public var isPaused: Bool = false
     public var sourceMode: HandsFreeSourceMode = .auto {
@@ -16,13 +19,24 @@ public final class UnifiedHeadPoseService {
             guard oldValue != sourceMode else { return }
             motionWorker.resetBaseline()
             cameraWorker.resetClassifier()
+            syncActiveCalibrationForCurrentContext()
             if isEnabled {
                 applyActiveSource()
             }
         }
     }
-    public var activeSource: ActiveTrackingSource = .none
-    public var isAirPodsConnected: Bool = false
+    public var activeSource: ActiveTrackingSource = .none {
+        didSet {
+            guard oldValue != activeSource else { return }
+            syncActiveCalibrationForCurrentContext()
+        }
+    }
+    public var isAirPodsConnected: Bool = false {
+        didSet {
+            guard oldValue != isAirPodsConnected else { return }
+            syncActiveCalibrationForCurrentContext()
+        }
+    }
     public var status: HeadPoseStatus = .inactive
     public var sensitivity: HeadGestureSensitivity = .balanced {
         didSet {
@@ -32,19 +46,38 @@ public final class UnifiedHeadPoseService {
     }
     public var invertMapping: Bool = false
     public var liveTilt: CGPoint = .zero
+    public var nodProgress: Int = 0
+    public var isReadyForGesture: Bool = false
+    public var previewSession: AVCaptureSession?
+    public var faceMapping: FaceMappingSnapshot?
+    public var calibrationStep: HeadCalibrationStep = .idle
+    public var activeCalibration: PersonalHeadCalibration?
     public var onGesture: ((HeadGestureEvent) -> Void)?
 
     public var isAirPodsAvailable: Bool {
         motionWorker.isAvailable
     }
 
+    private let userDefaults: UserDefaults
     private let motionWorker: HeadphoneMotionWorker
     private let cameraWorker: CameraCaptureWorker
     private var cameraAuthorizationTask: Task<Void, Never>?
+    private var pendingGuidedCalibration: Bool = false
 
-    public init() {
-        self.motionWorker = HeadphoneMotionWorker(sensitivity: .balanced)
-        self.cameraWorker = CameraCaptureWorker(sensitivity: .balanced)
+    public init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+
+        let savedCameraCalibration = Self.loadCalibration(forKey: Self.cameraCalibrationKey, from: userDefaults)
+        let savedAirPodsCalibration = Self.loadCalibration(forKey: Self.airPodsCalibrationKey, from: userDefaults)
+
+        self.motionWorker = HeadphoneMotionWorker(
+            sensitivity: .balanced,
+            customCalibration: savedAirPodsCalibration
+        )
+        self.cameraWorker = CameraCaptureWorker(
+            sensitivity: .balanced,
+            customCalibration: savedCameraCalibration
+        )
 
         self.motionWorker.setCallbacks(
             onOutput: { [weak self] output in
@@ -78,10 +111,17 @@ public final class UnifiedHeadPoseService {
         )
 
         self.cameraWorker.setCallbacks(
-            onOutput: { [weak self] output in
+            onOutput: { [weak self] output, mapping in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.handleWorkerOutput(output, from: .camera)
+                        self?.handleCameraOutput(output, mapping: mapping)
+                    }
+                }
+            },
+            onSessionChanged: { [weak self] sessionBox in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.previewSession = sessionBox.session
                     }
                 }
             },
@@ -93,6 +133,8 @@ public final class UnifiedHeadPoseService {
                 }
             }
         )
+
+        syncActiveCalibrationForCurrentContext()
     }
 
     deinit {
@@ -122,7 +164,7 @@ public final class UnifiedHeadPoseService {
         reference: CMAttitude
     ) -> (yaw: Double, pitch: Double) {
         guard let relativeAttitude = current.copy() as? CMAttitude else {
-            return (0, 0)
+            return (current.yaw - reference.yaw, current.pitch - reference.pitch)
         }
         relativeAttitude.multiply(byInverseOf: reference)
         return (yaw: relativeAttitude.yaw, pitch: relativeAttitude.pitch)
@@ -159,6 +201,13 @@ public final class UnifiedHeadPoseService {
 
         if paused {
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
+            faceMapping = nil
+            pendingGuidedCalibration = false
+            if calibrationStep != .idle {
+                calibrationStep = .idle
+            }
             if status != .permissionDenied && status != .cameraUnavailable {
                 status = .inactive
             }
@@ -175,13 +224,84 @@ public final class UnifiedHeadPoseService {
     public func stop() {
         cameraAuthorizationTask?.cancel()
         cameraAuthorizationTask = nil
+        pendingGuidedCalibration = false
         isEnabled = false
         activeSource = .none
         isAirPodsConnected = false
         status = .inactive
         liveTilt = .zero
+        nodProgress = 0
+        isReadyForGesture = false
+        previewSession = nil
+        faceMapping = nil
+        calibrationStep = .idle
         motionWorker.stopAll()
         cameraWorker.stop()
+    }
+
+    // MARK: - Guided Calibration & Recenter
+
+    /// Starts the 3-step guided calibration (`Neutral` -> `Nod` -> `Shake`) for the active tracking source.
+    public func startGuidedCalibration() {
+        if !isEnabled {
+            pendingGuidedCalibration = true
+            calibrationStep = .neutral(progress: 0)
+            setEnabled(true)
+            return
+        }
+
+        pendingGuidedCalibration = true
+        calibrationStep = .neutral(progress: 0)
+        nodProgress = 0
+        isReadyForGesture = false
+
+        switch activeSource {
+        case .airPods:
+            motionWorker.startGuidedCalibration()
+            pendingGuidedCalibration = false
+        case .camera:
+            cameraWorker.startGuidedCalibration()
+            pendingGuidedCalibration = false
+        case .none:
+            applyActiveSource()
+        }
+    }
+
+    /// Cancels an active guided calibration flow or dismisses the completion card without losing saved thresholds.
+    public func cancelGuidedCalibration() {
+        pendingGuidedCalibration = false
+        calibrationStep = .idle
+        motionWorker.cancelGuidedCalibration()
+        cameraWorker.cancelGuidedCalibration()
+    }
+
+    /// Clears the saved personal calibration profile for the active source, reverting to sensitivity presets.
+    public func resetCalibration() {
+        pendingGuidedCalibration = false
+        calibrationStep = .idle
+
+        let target = effectiveCalibrationTargetSource()
+        switch target {
+        case .airPods:
+            Self.saveCalibration(nil, forKey: Self.airPodsCalibrationKey, to: userDefaults)
+            motionWorker.setCustomCalibration(nil)
+        case .camera, .none:
+            Self.saveCalibration(nil, forKey: Self.cameraCalibrationKey, to: userDefaults)
+            cameraWorker.setCustomCalibration(nil)
+        }
+        syncActiveCalibrationForCurrentContext()
+    }
+
+    /// Re-centers neutral head pose immediately while keeping any active personal calibration profile.
+    public func recenterPose() {
+        liveTilt = .zero
+        nodProgress = 0
+        isReadyForGesture = false
+        motionWorker.recenter()
+        cameraWorker.recenter()
+        if isEnabled, !isPaused, status != .permissionDenied, status != .cameraUnavailable {
+            status = .calibrating
+        }
     }
 
     // MARK: - Pipeline Switching
@@ -200,6 +320,8 @@ public final class UnifiedHeadPoseService {
             cameraAuthorizationTask?.cancel()
             cameraAuthorizationTask = nil
             cameraWorker.stop()
+            previewSession = nil
+            faceMapping = nil
             activeSource = .airPods
             startAirPodsPipeline()
 
@@ -216,9 +338,13 @@ public final class UnifiedHeadPoseService {
         case .none:
             motionWorker.stopMotionUpdates()
             cameraWorker.stop()
+            previewSession = nil
+            faceMapping = nil
             activeSource = .none
             status = .inactive
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
         }
     }
 
@@ -228,8 +354,15 @@ public final class UnifiedHeadPoseService {
         switch CMHeadphoneMotionManager.authorizationStatus() {
         case .denied, .restricted:
             motionWorker.stopMotionUpdates()
-            status = .permissionDenied
-            liveTilt = .zero
+            if sourceMode == .auto {
+                activeSource = .camera
+                startCameraPipelineWithAuthorization()
+            } else {
+                status = .permissionDenied
+                liveTilt = .zero
+                nodProgress = 0
+                isReadyForGesture = false
+            }
             return
         case .notDetermined, .authorized:
             break
@@ -237,13 +370,22 @@ public final class UnifiedHeadPoseService {
             motionWorker.stopMotionUpdates()
             status = .permissionDenied
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
             return
         }
 
         guard motionWorker.isAvailable else {
             motionWorker.stopMotionUpdates()
-            status = .cameraUnavailable
-            liveTilt = .zero
+            if sourceMode == .auto {
+                activeSource = .camera
+                startCameraPipelineWithAuthorization()
+            } else {
+                status = .cameraUnavailable
+                liveTilt = .zero
+                nodProgress = 0
+                isReadyForGesture = false
+            }
             return
         }
 
@@ -254,20 +396,33 @@ public final class UnifiedHeadPoseService {
         if isPaused {
             status = .inactive
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
             return
         }
 
         if sourceMode == .airPodsOnly && !isAirPodsConnected {
-            // Start updates so CoreMotion delivers initial samples once AirPods connect; display waiting status meanwhile.
             status = .noFace
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
             motionWorker.startMotionUpdates()
+            if pendingGuidedCalibration {
+                motionWorker.startGuidedCalibration()
+                pendingGuidedCalibration = false
+            }
             return
         }
 
         status = .calibrating
         liveTilt = .zero
+        nodProgress = 0
+        isReadyForGesture = false
         motionWorker.startMotionUpdates()
+        if pendingGuidedCalibration {
+            motionWorker.startGuidedCalibration()
+            pendingGuidedCalibration = false
+        }
     }
 
     private func startCameraPipelineWithAuthorization() {
@@ -281,6 +436,8 @@ public final class UnifiedHeadPoseService {
         case .notDetermined:
             status = isPaused ? .inactive : .calibrating
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
             cameraAuthorizationTask = Task { [weak self] in
                 let granted = await AVCaptureDevice.requestAccess(for: .video)
                 guard let self,
@@ -294,16 +451,26 @@ public final class UnifiedHeadPoseService {
                 } else {
                     self.status = .permissionDenied
                     self.liveTilt = .zero
+                    self.pendingGuidedCalibration = false
+                    self.calibrationStep = .idle
                 }
             }
 
         case .denied, .restricted:
             status = .permissionDenied
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
+            pendingGuidedCalibration = false
+            calibrationStep = .idle
 
         @unknown default:
             status = .permissionDenied
             liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
+            pendingGuidedCalibration = false
+            calibrationStep = .idle
         }
     }
 
@@ -311,12 +478,27 @@ public final class UnifiedHeadPoseService {
         guard isEnabled, activeSource == .camera else { return }
         status = isPaused ? .inactive : .calibrating
         liveTilt = .zero
+        nodProgress = 0
+        isReadyForGesture = false
         cameraWorker.setSensitivity(sensitivity)
         cameraWorker.setPaused(isPaused)
         cameraWorker.start()
+        if pendingGuidedCalibration && !isPaused {
+            cameraWorker.startGuidedCalibration()
+            pendingGuidedCalibration = false
+        }
     }
 
     // MARK: - Worker Callbacks
+
+    private func handleCameraOutput(_ output: HeadGestureClassifierOutput, mapping: FaceMappingSnapshot?) {
+        guard isEnabled, !isPaused, activeSource == .camera else { return }
+        if status == .permissionDenied || status == .cameraUnavailable {
+            return
+        }
+        faceMapping = mapping
+        handleWorkerOutput(output, from: .camera)
+    }
 
     private func handleWorkerOutput(_ output: HeadGestureClassifierOutput, from source: ActiveTrackingSource) {
         guard isEnabled, !isPaused, activeSource == source else { return }
@@ -325,18 +507,39 @@ public final class UnifiedHeadPoseService {
         }
 
         status = output.status
+        nodProgress = output.nodProgress
+
+        if output.calibrationStep != .idle {
+            calibrationStep = output.calibrationStep
+            if case .completed(let calibration) = output.calibrationStep {
+                persistCalibration(calibration, for: source)
+            }
+        }
+
+        let isHoldingCompletedOverlay: Bool
+        if case .completed = calibrationStep {
+            isHoldingCompletedOverlay = true
+        } else {
+            isHoldingCompletedOverlay = false
+        }
+        let isCalibratingUI = calibrationStep != .idle
+
         switch output.status {
         case .tracking(let dx, let dy):
-            let normalizationScale = 0.35
+            isReadyForGesture = !output.isCooldown && !isCalibratingUI
+            let normalizationScale = 0.28
             liveTilt = CGPoint(
                 x: max(-1.0, min(1.0, dx / normalizationScale)),
                 y: max(-1.0, min(1.0, dy / normalizationScale))
             )
         default:
+            isReadyForGesture = false
             liveTilt = .zero
         }
 
-        if let event = output.event {
+        if let event = output.event, !isCalibratingUI, !isHoldingCompletedOverlay {
+            nodProgress = 0
+            isReadyForGesture = false
             onGesture?(event)
         }
     }
@@ -350,20 +553,84 @@ public final class UnifiedHeadPoseService {
 
     private func handleAirPodsPermissionDenied() {
         guard isEnabled, activeSource == .airPods else { return }
-        status = .permissionDenied
-        liveTilt = .zero
+        if sourceMode == .auto {
+            applyActiveSource()
+        } else {
+            status = .permissionDenied
+            liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
+        }
     }
 
     private func handleAirPodsUnavailable() {
         guard isEnabled, activeSource == .airPods else { return }
-        status = .cameraUnavailable
-        liveTilt = .zero
+        if sourceMode == .auto {
+            applyActiveSource()
+        } else {
+            status = .cameraUnavailable
+            liveTilt = .zero
+            nodProgress = 0
+            isReadyForGesture = false
+        }
     }
 
     private func handleCameraUnavailable() {
         guard isEnabled, activeSource == .camera else { return }
         status = .cameraUnavailable
         liveTilt = .zero
+        nodProgress = 0
+        isReadyForGesture = false
+    }
+
+    // MARK: - Calibration Persistence Helpers
+
+    private func effectiveCalibrationTargetSource() -> ActiveTrackingSource {
+        if activeSource != .none {
+            return activeSource
+        }
+        return Self.resolveActiveSource(
+            mode: sourceMode,
+            airPodsConnected: isAirPodsConnected,
+            airPodsAvailable: motionWorker.isAvailable
+        )
+    }
+
+    private func syncActiveCalibrationForCurrentContext() {
+        let target = effectiveCalibrationTargetSource()
+        switch target {
+        case .airPods:
+            activeCalibration = Self.loadCalibration(forKey: Self.airPodsCalibrationKey, from: userDefaults)
+        case .camera, .none:
+            activeCalibration = Self.loadCalibration(forKey: Self.cameraCalibrationKey, from: userDefaults)
+        }
+    }
+
+    private func persistCalibration(_ calibration: PersonalHeadCalibration, for source: ActiveTrackingSource) {
+        switch source {
+        case .airPods:
+            Self.saveCalibration(calibration, forKey: Self.airPodsCalibrationKey, to: userDefaults)
+            motionWorker.setCustomCalibration(calibration)
+        case .camera, .none:
+            Self.saveCalibration(calibration, forKey: Self.cameraCalibrationKey, to: userDefaults)
+            cameraWorker.setCustomCalibration(calibration)
+        }
+        syncActiveCalibrationForCurrentContext()
+    }
+
+    private static func loadCalibration(forKey key: String, from defaults: UserDefaults) -> PersonalHeadCalibration? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(PersonalHeadCalibration.self, from: data)
+    }
+
+    private static func saveCalibration(_ calibration: PersonalHeadCalibration?, forKey key: String, to defaults: UserDefaults) {
+        guard let calibration else {
+            defaults.removeObject(forKey: key)
+            return
+        }
+        if let encoded = try? JSONEncoder().encode(calibration) {
+            defaults.set(encoded, forKey: key)
+        }
     }
 }
 
@@ -396,8 +663,8 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
         manager.isDeviceMotionAvailable
     }
 
-    init(sensitivity: HeadGestureSensitivity) {
-        self.classifier = HeadGestureClassifier(sensitivity: sensitivity)
+    init(sensitivity: HeadGestureSensitivity, customCalibration: PersonalHeadCalibration? = nil) {
+        self.classifier = HeadGestureClassifier(sensitivity: sensitivity, customCalibration: customCalibration)
         super.init()
     }
 
@@ -451,7 +718,7 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
             isTrackingMotion = true
             startingPose = nil
             steadyLookAwayStartTimestamp = nil
-            classifier.reset()
+            classifier.recenter()
         }
 
         if !manager.isDeviceMotionActive {
@@ -486,6 +753,34 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
         }
     }
 
+    func recenter() {
+        stateLock.withLock {
+            startingPose = nil
+            steadyLookAwayStartTimestamp = nil
+            classifier.recenter()
+        }
+    }
+
+    func startGuidedCalibration() {
+        stateLock.withLock {
+            startingPose = nil
+            steadyLookAwayStartTimestamp = nil
+            classifier.startGuidedCalibration()
+        }
+    }
+
+    func cancelGuidedCalibration() {
+        stateLock.withLock {
+            classifier.cancelGuidedCalibration()
+        }
+    }
+
+    func setCustomCalibration(_ calibration: PersonalHeadCalibration?) {
+        stateLock.withLock {
+            classifier.customCalibration = calibration
+        }
+    }
+
     func setPaused(_ paused: Bool) {
         stateLock.withLock {
             isPaused = paused
@@ -507,6 +802,7 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
         let handler: (@Sendable (Bool) -> Void)? = stateLock.withLock {
             isConnected = true
             startingPose = nil
+            steadyLookAwayStartTimestamp = nil
             classifier.reset()
             return onConnectionChanged
         }
@@ -517,6 +813,7 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
         let handler: (@Sendable (Bool) -> Void)? = stateLock.withLock {
             isConnected = false
             startingPose = nil
+            steadyLookAwayStartTimestamp = nil
             classifier.reset()
             return onConnectionChanged
         }
@@ -526,9 +823,9 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
     // MARK: - Sample Processing
 
     private func handleDeviceMotion(_ motion: CMDeviceMotion?, error: Error?) {
-        if error != nil {
+        if let error {
             let authStatus = CMHeadphoneMotionManager.authorizationStatus()
-            if authStatus == .denied || authStatus == .restricted {
+            if authStatus == .denied || authStatus == .restricted || (error as NSError).code == 109 {
                 let handler = stateLock.withLock { onPermissionDenied }
                 handler?()
             }
@@ -555,6 +852,9 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
             guard let reference = startingPose else { return nil }
 
             let relative = UnifiedHeadPoseService.relativeAngles(current: motion.attitude, reference: reference)
+            // Gyro phase-lead pitch assist (+X is right ear; chin-down is negative for both pitch & rotationRate.x).
+            let pitchAssist = max(-0.05, min(0.05, motion.rotationRate.x * 0.025))
+            let assistedPitch = relative.pitch + pitchAssist
             let timestamp = (motion.timestamp.isFinite && motion.timestamp >= 0)
                 ? motion.timestamp
                 : ProcessInfo.processInfo.systemUptime
@@ -562,14 +862,14 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
             let sample = HeadPoseSample(
                 timestamp: timestamp,
                 yaw: relative.yaw,
-                pitch: relative.pitch,
+                pitch: assistedPitch,
                 confidence: 1.0,
                 boundingArea: 1.0
             )
             let output = classifier.process(sample)
 
             // If user turns and holds a new posture (e.g. rotating while holding iPhone) for >= 2s, re-center reference.
-            if output.status == .pausedLookingAway {
+            if output.calibrationStep == .idle && output.status == .pausedLookingAway {
                 let rate = motion.rotationRate
                 let isSteady = abs(rate.x) < 0.25 && abs(rate.y) < 0.25 && abs(rate.z) < 0.25
                 if isSteady {
@@ -577,7 +877,7 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
                         if timestamp - start >= 2.0 {
                             startingPose = motion.attitude.copy() as? CMAttitude
                             steadyLookAwayStartTimestamp = nil
-                            classifier.reset()
+                            classifier.recenter()
                         }
                     } else {
                         steadyLookAwayStartTimestamp = timestamp
@@ -598,7 +898,11 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
     }
 }
 
-// MARK: - Front-Camera AVFoundation & Vision Worker
+// MARK: - Front-Camera AVFoundation & Vision Landmarks Worker
+
+private struct UncheckedSessionBox: @unchecked Sendable {
+    let session: AVCaptureSession?
+}
 
 private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let sessionQueue = DispatchQueue(label: "com.slipeme.ios.headpose.session", qos: .userInitiated)
@@ -610,20 +914,23 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
     private var isActive = false
     private var isPaused = false
 
-    private var onOutput: (@Sendable (HeadGestureClassifierOutput) -> Void)?
+    private var onOutput: (@Sendable (HeadGestureClassifierOutput, FaceMappingSnapshot?) -> Void)?
+    private var onSessionChanged: (@Sendable (UncheckedSessionBox) -> Void)?
     private var onUnavailable: (@Sendable () -> Void)?
 
-    init(sensitivity: HeadGestureSensitivity) {
-        self.classifier = HeadGestureClassifier(sensitivity: sensitivity)
+    init(sensitivity: HeadGestureSensitivity, customCalibration: PersonalHeadCalibration? = nil) {
+        self.classifier = HeadGestureClassifier(sensitivity: sensitivity, customCalibration: customCalibration)
         super.init()
     }
 
     func setCallbacks(
-        onOutput: @escaping @Sendable (HeadGestureClassifierOutput) -> Void,
+        onOutput: @escaping @Sendable (HeadGestureClassifierOutput, FaceMappingSnapshot?) -> Void,
+        onSessionChanged: @escaping @Sendable (UncheckedSessionBox) -> Void,
         onUnavailable: @escaping @Sendable () -> Void
     ) {
         stateLock.withLock {
             self.onOutput = onOutput
+            self.onSessionChanged = onSessionChanged
             self.onUnavailable = onUnavailable
         }
     }
@@ -631,7 +938,7 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
     func start() {
         stateLock.withLock {
             isActive = true
-            classifier.reset()
+            classifier.recenter()
         }
 
         sessionQueue.async { [weak self] in
@@ -661,12 +968,38 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
                 session.removeOutput(output)
             }
             self.captureSession = nil
+            let sessionCallback = self.stateLock.withLock { self.onSessionChanged }
+            sessionCallback?(UncheckedSessionBox(session: nil))
         }
     }
 
     func resetClassifier() {
         stateLock.withLock {
             classifier.reset()
+        }
+    }
+
+    func recenter() {
+        stateLock.withLock {
+            classifier.recenter()
+        }
+    }
+
+    func startGuidedCalibration() {
+        stateLock.withLock {
+            classifier.startGuidedCalibration()
+        }
+    }
+
+    func cancelGuidedCalibration() {
+        stateLock.withLock {
+            classifier.cancelGuidedCalibration()
+        }
+    }
+
+    func setCustomCalibration(_ calibration: PersonalHeadCalibration?) {
+        stateLock.withLock {
+            classifier.customCalibration = calibration
         }
     }
 
@@ -697,7 +1030,8 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
         let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         let timestamp = (pts.isFinite && pts >= 0) ? pts : ProcessInfo.processInfo.systemUptime
 
-        let request = VNDetectFaceRectanglesRequest()
+        let request = VNDetectFaceLandmarksRequest()
+        request.revision = VNDetectFaceLandmarksRequestRevision3
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .upMirrored, options: [:])
 
         do {
@@ -706,28 +1040,49 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
             return
         }
 
+        var primaryOverlay: (box: CGRect, leftEye: CGPoint, rightEye: CGPoint, noseTip: CGPoint)?
+        var primaryArea: Double = -1
+
         let samples: [HeadPoseSample] = (request.results ?? []).compactMap { face in
-            guard let yaw = face.yaw?.doubleValue,
-                  let pitch = face.pitch?.doubleValue else {
+            guard let parsed = Self.cameraFaceAnalysis(for: face) else {
                 return nil
             }
             let area = Double(face.boundingBox.width * face.boundingBox.height)
+            if area > primaryArea, let geometry = parsed.geometry {
+                primaryArea = area
+                primaryOverlay = geometry
+            }
             return HeadPoseSample(
                 timestamp: timestamp,
-                yaw: yaw,
-                pitch: pitch,
+                yaw: parsed.yaw,
+                pitch: parsed.pitch,
                 confidence: face.confidence,
                 boundingArea: area
             )
         }
 
-        let result: (output: HeadGestureClassifierOutput, handler: (@Sendable (HeadGestureClassifierOutput) -> Void)?)? = stateLock.withLock {
+        let result: (output: HeadGestureClassifierOutput, overlay: FaceMappingSnapshot?, handler: (@Sendable (HeadGestureClassifierOutput, FaceMappingSnapshot?) -> Void)?)? = stateLock.withLock {
             guard isActive, !isPaused else { return nil }
-            return (classifier.process(samples: samples, at: timestamp), onOutput)
+            let output = classifier.process(samples: samples, at: timestamp)
+            let snapshot: FaceMappingSnapshot?
+            if let primaryOverlay {
+                snapshot = FaceMappingSnapshot(
+                    faceBox: primaryOverlay.box,
+                    leftEye: primaryOverlay.leftEye,
+                    rightEye: primaryOverlay.rightEye,
+                    noseTip: primaryOverlay.noseTip,
+                    dyaw: output.dyaw,
+                    dpitch: output.dpitch,
+                    nodProgress: output.nodProgress
+                )
+            } else {
+                snapshot = nil
+            }
+            return (output, snapshot, onOutput)
         }
 
         if let result {
-            result.handler?(result.output)
+            result.handler?(result.output, result.overlay)
         }
     }
 
@@ -738,6 +1093,8 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
             if !existing.isRunning {
                 existing.startRunning()
             }
+            let sessionCallback = stateLock.withLock { onSessionChanged }
+            sessionCallback?(UncheckedSessionBox(session: existing))
             return
         }
 
@@ -795,6 +1152,8 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
 
         captureSession = session
         session.startRunning()
+        let sessionCallback = stateLock.withLock { onSessionChanged }
+        sessionCallback?(UncheckedSessionBox(session: session))
     }
 
     private func notifyUnavailable() {
@@ -822,5 +1181,75 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
         return discovery.devices.first
             ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
             ?? AVCaptureDevice.default(for: .video)
+    }
+
+    /// Computes continuous landmark-based `(yaw, pitch)` plus normalized SwiftUI top-left overlay points (`0...1`).
+    private static func cameraFaceAnalysis(
+        for face: VNFaceObservation
+    ) -> (yaw: Double, pitch: Double, geometry: (box: CGRect, leftEye: CGPoint, rightEye: CGPoint, noseTip: CGPoint)?)? {
+        let visionYaw = face.yaw?.doubleValue
+        let visionPitch = face.pitch?.doubleValue
+
+        let box = face.boundingBox
+        let swiftUIBox = CGRect(
+            x: Double(box.minX),
+            y: 1.0 - Double(box.maxY),
+            width: Double(box.width),
+            height: Double(box.height)
+        )
+
+        guard let landmarks = face.landmarks,
+              let leftEye = landmarks.leftEye,
+              let rightEye = landmarks.rightEye,
+              let nose = landmarks.nose ?? landmarks.noseCrest else {
+            guard let visionYaw, let visionPitch else { return nil }
+            return (visionYaw, -visionPitch, nil)
+        }
+
+        let leftPoints = leftEye.normalizedPoints
+        let rightPoints = rightEye.normalizedPoints
+        let nosePoints = nose.normalizedPoints
+        guard !leftPoints.isEmpty, !rightPoints.isEmpty, !nosePoints.isEmpty else {
+            guard let visionYaw, let visionPitch else { return nil }
+            return (visionYaw, -visionPitch, nil)
+        }
+
+        func visionImagePoint(of points: [CGPoint]) -> CGPoint {
+            let avgX = points.reduce(0.0) { $0 + Double($1.x) } / Double(points.count)
+            let avgY = points.reduce(0.0) { $0 + Double($1.y) } / Double(points.count)
+            return CGPoint(
+                x: Double(box.minX) + avgX * Double(box.width),
+                y: Double(box.minY) + avgY * Double(box.height)
+            )
+        }
+
+        let leftEyeVision = visionImagePoint(of: leftPoints)
+        let rightEyeVision = visionImagePoint(of: rightPoints)
+        let noseVision = visionImagePoint(of: nosePoints)
+
+        let ipd = max(0.03, hypot(rightEyeVision.x - leftEyeVision.x, rightEyeVision.y - leftEyeVision.y))
+        let eyeMidX = (leftEyeVision.x + rightEyeVision.x) * 0.5
+        let eyeMidY = (leftEyeVision.y + rightEyeVision.y) * 0.5
+
+        let landmarkYaw = ((noseVision.x - eyeMidX) / ipd) * 1.40
+
+        let anchorY = (noseVision.y * 0.65) + (eyeMidY * 0.35)
+        let imageSpacePitch = (anchorY / ipd) * 0.65
+        let fusedPitch: Double
+        if let visionPitch {
+            fusedPitch = (imageSpacePitch * 0.75) + (-visionPitch * 0.25)
+        } else {
+            fusedPitch = imageSpacePitch
+        }
+
+        let swiftUILeftEye = CGPoint(x: leftEyeVision.x, y: 1.0 - leftEyeVision.y)
+        let swiftUIRightEye = CGPoint(x: rightEyeVision.x, y: 1.0 - rightEyeVision.y)
+        let swiftUINose = CGPoint(x: noseVision.x, y: 1.0 - noseVision.y)
+
+        return (
+            yaw: landmarkYaw,
+            pitch: fusedPitch,
+            geometry: (swiftUIBox, swiftUILeftEye, swiftUIRightEye, swiftUINose)
+        )
     }
 }

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -9,6 +10,7 @@ struct HandsFreeToolbarControl: View {
 
     @State private var showPopover = false
 
+    private let readyBlue = Color(red: 0.20, green: 0.56, blue: 0.98)
     private let activeEmerald = Color(red: 0.15, green: 0.68, blue: 0.43)
     private let warningAmber = Color(red: 0.88, green: 0.60, blue: 0.15)
     private let errorCoral = Color(red: 0.90, green: 0.29, blue: 0.27)
@@ -53,7 +55,7 @@ struct HandsFreeToolbarControl: View {
                         .overlay {
                             if isActivelyTracking {
                                 Circle()
-                                    .stroke(activeEmerald.opacity(0.35), lineWidth: 2.5)
+                                    .stroke(statusDotColor.opacity(0.35), lineWidth: 2.5)
                                     .frame(width: 11, height: 11)
                             }
                         }
@@ -118,7 +120,7 @@ struct HandsFreeToolbarControl: View {
     }
 
     private var settingsPopover: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 13) {
             HStack {
                 Text("Hands-Free Controls")
                     .font(.subheadline.weight(.semibold))
@@ -172,11 +174,52 @@ struct HandsFreeToolbarControl: View {
 
             Divider()
 
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Calibration")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(headPoseService.activeCalibration != nil ? "Personal profile active" : "Using preset defaults")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(headPoseService.activeCalibration != nil ? AnyShapeStyle(readyBlue) : AnyShapeStyle(.tertiary))
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        showPopover = false
+                        headPoseService.startGuidedCalibration()
+                    } label: {
+                        Label("Calibrate…", systemImage: "scope")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button("Recenter") {
+                        headPoseService.recenterPose()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!headPoseService.isEnabled || headPoseService.isPaused)
+
+                    if headPoseService.activeCalibration != nil {
+                        Button("Reset") {
+                            headPoseService.resetCalibration()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Divider()
+
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Invert Mapping", isOn: $invertMapping)
                     .font(.subheadline)
 
-                Text(invertMapping ? "Nod Yes keeps · Shake No removes" : "Nod Yes removes · Shake No keeps")
+                Text(invertMapping ? "Double-Nod keeps · Shake removes" : "Double-Nod removes · Shake keeps")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -223,7 +266,7 @@ struct HandsFreeToolbarControl: View {
             }
         }
         .padding(16)
-        .frame(width: 288)
+        .frame(width: 296)
     }
 
     private var sourceStatusSymbol: String {
@@ -302,7 +345,7 @@ struct HandsFreeToolbarControl: View {
         case .permissionDenied, .cameraUnavailable:
             return errorCoral
         default:
-            return headPoseService.isPaused ? warningAmber : activeEmerald
+            return headPoseService.isPaused ? warningAmber : readyBlue
         }
     }
 
@@ -318,9 +361,15 @@ struct HandsFreeToolbarControl: View {
         guard headPoseService.isEnabled else {
             return .secondary.opacity(0.45)
         }
+        if headPoseService.nodProgress == 1 {
+            return errorCoral
+        }
         switch headPoseService.status {
         case .tracking:
-            return headPoseService.isPaused ? warningAmber : activeEmerald
+            if headPoseService.isPaused {
+                return warningAmber
+            }
+            return headPoseService.isReadyForGesture ? readyBlue : warningAmber
         case .calibrating, .pausedLookingAway, .noFace, .inactive:
             return warningAmber
         case .permissionDenied, .cameraUnavailable:
@@ -332,9 +381,12 @@ struct HandsFreeToolbarControl: View {
         guard headPoseService.isEnabled else {
             return Color.primary.opacity(0.10)
         }
+        if headPoseService.nodProgress == 1 {
+            return errorCoral.opacity(0.40)
+        }
         switch headPoseService.status {
         case .tracking where !headPoseService.isPaused:
-            return activeEmerald.opacity(0.32)
+            return headPoseService.isReadyForGesture ? readyBlue.opacity(0.35) : warningAmber.opacity(0.32)
         case .permissionDenied, .cameraUnavailable:
             return errorCoral.opacity(0.32)
         default:
@@ -345,11 +397,11 @@ struct HandsFreeToolbarControl: View {
     private func sensitivitySubtitle(for sensitivity: HeadGestureSensitivity) -> String {
         switch sensitivity {
         case .responsive:
-            return "Subtle motion (~6° nod · ~8° shake)"
+            return "Subtle motion (double-nod ~4° · shake ~7°)"
         case .balanced:
-            return "Natural everyday motion (~8° nod · ~11° shake)"
+            return "Natural motion (double-nod ~5° · shake ~9°)"
         case .deliberate:
-            return "Intentional motion (~11° nod · ~14° shake)"
+            return "Intentional motion (double-nod ~7° · shake ~12°)"
         }
     }
 }
@@ -359,17 +411,35 @@ struct HandsFreeDeckBanner: View {
     let liveTilt: CGPoint
     let invertMapping: Bool
     let isPaused: Bool
-    let activeSource: ActiveTrackingSource
+    var activeSource: ActiveTrackingSource = .none
+    var nodProgress: Int = 0
+    var isReadyForGesture: Bool = false
+    var onCalibrate: (() -> Void)? = nil
 
+    @Environment(UnifiedHeadPoseService.self) private var envHeadPoseService: UnifiedHeadPoseService?
+
+    private let readyBlue = Color(red: 0.20, green: 0.56, blue: 0.98)
     private let activeEmerald = Color(red: 0.15, green: 0.68, blue: 0.43)
     private let warningAmber = Color(red: 0.88, green: 0.60, blue: 0.15)
     private let errorCoral = Color(red: 0.90, green: 0.29, blue: 0.27)
 
+    private var resolvedSource: ActiveTrackingSource {
+        activeSource != .none ? activeSource : (envHeadPoseService?.activeSource ?? .none)
+    }
+
+    private var resolvedNodProgress: Int {
+        nodProgress > 0 ? nodProgress : (envHeadPoseService?.nodProgress ?? 0)
+    }
+
+    private var resolvedIsReady: Bool {
+        isReadyForGesture || (envHeadPoseService?.isReadyForGesture ?? false)
+    }
+
     private var promptText: String {
         if invertMapping {
-            return "Keep? · Nod (→) · Shake (←)"
+            return "Double-Nod Keep · Shake Remove"
         }
-        return "Trash? · Nod (←) · Shake (→)"
+        return "Double-Nod Yes · Shake No"
     }
 
     private var clampedTiltOffset: CGSize {
@@ -380,7 +450,7 @@ struct HandsFreeDeckBanner: View {
     }
 
     private var inlineStatus: (text: String, color: Color)? {
-        let isAirPods = activeSource == .airPods
+        let isAirPods = resolvedSource == .airPods
         switch status {
         case .calibrating:
             return ("Centering pose…", warningAmber)
@@ -403,9 +473,12 @@ struct HandsFreeDeckBanner: View {
     }
 
     private var dotColor: Color {
+        if resolvedNodProgress == 1 {
+            return errorCoral
+        }
         switch status {
         case .tracking where !isPaused:
-            return activeEmerald
+            return resolvedIsReady ? readyBlue : warningAmber
         case .permissionDenied, .cameraUnavailable:
             return errorCoral
         case .calibrating, .pausedLookingAway, .noFace, .inactive, .tracking:
@@ -415,14 +488,19 @@ struct HandsFreeDeckBanner: View {
 
     var body: some View {
         VStack(spacing: 3) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 ZStack {
                     Circle()
                         .fill(Color.primary.opacity(0.05))
                         .frame(width: 18, height: 18)
                         .overlay {
                             Circle()
-                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                                .strokeBorder(
+                                    resolvedNodProgress == 1 ? errorCoral.opacity(0.85) : Color.primary.opacity(0.14),
+                                    lineWidth: resolvedNodProgress == 1 ? 1.75 : 1
+                                )
+                                .scaleEffect(resolvedNodProgress == 1 ? 1.24 : 1.0)
+                                .animation(.spring(response: 0.24, dampingFraction: 0.65), value: resolvedNodProgress)
                         }
 
                     Circle()
@@ -436,22 +514,49 @@ struct HandsFreeDeckBanner: View {
                         .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: liveTilt)
                 }
 
-                if activeSource != .none {
-                    Label(activeSource.label, systemImage: activeSource.symbolName)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+                if resolvedSource != .none {
+                    HStack(spacing: 3) {
+                        Image(systemName: resolvedSource.symbolName)
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(resolvedSource.label)
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(resolvedSource == .airPods ? activeEmerald : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        resolvedSource == .airPods ? activeEmerald.opacity(0.12) : Color.primary.opacity(0.06),
+                        in: Capsule()
+                    )
                 }
 
                 Text(promptText)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary.opacity(0.85))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.82)
+
+                Button {
+                    if let onCalibrate {
+                        onCalibrate()
+                    } else {
+                        envHeadPoseService?.startGuidedCalibration()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "scope")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Calibrate")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(.regularMaterial, in: Capsule())
             .overlay {
@@ -464,12 +569,462 @@ struct HandsFreeDeckBanner: View {
                     Text(inlineStatus.text)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(inlineStatus.color)
+                } else if resolvedNodProgress == 1 {
+                    Text("Nod 1/2 — dip once more to confirm")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(errorCoral)
+                } else if !resolvedIsReady, case .tracking = status, !isPaused {
+                    Text("Wait…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(warningAmber)
+                } else if resolvedIsReady {
+                    Text("Ready")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(readyBlue)
                 } else {
                     Text(" ")
                         .font(.caption2)
                 }
             }
             .frame(height: 14)
+        }
+    }
+}
+
+/// Compact portrait `3:4` (`96 × 128`) floating camera preview with live Vision landmark overlay.
+struct CameraFaceMappingOverlayCard: View {
+    var headPoseService: UnifiedHeadPoseService
+    @State private var isCollapsed = false
+
+    private let readyBlue = Color(red: 0.20, green: 0.56, blue: 0.98)
+    private let warningAmber = Color(red: 0.88, green: 0.60, blue: 0.15)
+    private let errorCoral = Color(red: 0.90, green: 0.29, blue: 0.27)
+
+    private let previewWidth: CGFloat = 96
+    private let previewHeight: CGFloat = 128
+
+    private var accentColor: Color {
+        if headPoseService.nodProgress == 1 {
+            return errorCoral
+        }
+        switch headPoseService.status {
+        case .tracking:
+            return headPoseService.isReadyForGesture ? readyBlue : warningAmber
+        case .calibrating, .pausedLookingAway, .noFace, .inactive:
+            return warningAmber
+        case .permissionDenied, .cameraUnavailable:
+            return errorCoral
+        }
+    }
+
+    private var badgeLabel: String {
+        if headPoseService.nodProgress == 1 {
+            return "NOD 1/2"
+        }
+        switch headPoseService.status {
+        case .tracking:
+            return headPoseService.isReadyForGesture ? "READY" : "WAIT…"
+        case .calibrating:
+            return "CENTER"
+        case .pausedLookingAway:
+            return "AWAY"
+        case .noFace:
+            return "NO FACE"
+        default:
+            return "CAMERA"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !isCollapsed {
+                ZStack(alignment: .top) {
+                    if let session = headPoseService.previewSession {
+                        CameraPreviewLayerView(session: session)
+                            .frame(width: previewWidth, height: previewHeight)
+                            .clipped()
+                    } else {
+                        Rectangle()
+                            .fill(Color.black.opacity(0.68))
+                            .frame(width: previewWidth, height: previewHeight)
+                            .overlay {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            }
+                    }
+
+                    if let mapping = headPoseService.faceMapping {
+                        faceMappingCanvas(mapping)
+                            .frame(width: previewWidth, height: previewHeight)
+                            .allowsHitTesting(false)
+                    }
+
+                    HStack(spacing: 4) {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(accentColor)
+                                .frame(width: 5, height: 5)
+                            Text(badgeLabel)
+                                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2.5)
+                        .background(.black.opacity(0.58), in: Capsule())
+
+                        Spacer(minLength: 2)
+
+                        Button {
+                            headPoseService.startGuidedCalibration()
+                        } label: {
+                            Image(systemName: "scope")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(4)
+                                .background(.black.opacity(0.55), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                isCollapsed = true
+                            }
+                        } label: {
+                            Image(systemName: "eye.slash")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(4)
+                                .background(.black.opacity(0.55), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(5)
+                }
+            } else {
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        isCollapsed = false
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 6, height: 6)
+                        Image(systemName: "video")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Face Map")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: isCollapsed ? 20 : 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: isCollapsed ? 20 : 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: isCollapsed ? 20 : 12, style: .continuous)
+                .strokeBorder(accentColor.opacity(0.50), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.20), radius: 10, y: 4)
+    }
+
+    private func faceMappingCanvas(_ mapping: FaceMappingSnapshot) -> some View {
+        Canvas { context, size in
+            let rect = CGRect(
+                x: mapping.faceBox.minX * size.width,
+                y: mapping.faceBox.minY * size.height,
+                width: mapping.faceBox.width * size.width,
+                height: mapping.faceBox.height * size.height
+            )
+            let boxPath = RoundedRectangle(cornerRadius: 6, style: .continuous).path(in: rect)
+            context.stroke(boxPath, with: .color(accentColor.opacity(0.85)), lineWidth: 1.5)
+
+            let leftEyePt = CGPoint(x: mapping.leftEye.x * size.width, y: mapping.leftEye.y * size.height)
+            let rightEyePt = CGPoint(x: mapping.rightEye.x * size.width, y: mapping.rightEye.y * size.height)
+            let eyeMidPt = CGPoint(x: (leftEyePt.x + rightEyePt.x) * 0.5, y: (leftEyePt.y + rightEyePt.y) * 0.5)
+            let nosePt = CGPoint(x: mapping.noseTip.x * size.width, y: mapping.noseTip.y * size.height)
+
+            var tLine = Path()
+            tLine.move(to: leftEyePt)
+            tLine.addLine(to: rightEyePt)
+            tLine.move(to: eyeMidPt)
+            tLine.addLine(to: nosePt)
+            context.stroke(tLine, with: .color(.white.opacity(0.75)), lineWidth: 1.1)
+
+            for eyePt in [leftEyePt, rightEyePt] {
+                let dotRect = CGRect(x: eyePt.x - 2, y: eyePt.y - 2, width: 4, height: 4)
+                context.fill(Path(ellipseIn: dotRect), with: .color(.white))
+            }
+
+            let noseRect = CGRect(x: nosePt.x - 3, y: nosePt.y - 3, width: 6, height: 6)
+            context.fill(Path(ellipseIn: noseRect), with: .color(accentColor))
+            context.stroke(Path(ellipseIn: noseRect), with: .color(.white), lineWidth: 1)
+        }
+    }
+}
+
+private struct CameraPreviewLayerView: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    func makeUIView(context: Context) -> PreviewLayerUIView {
+        let view = PreviewLayerUIView()
+        view.updateSession(session)
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewLayerUIView, context: Context) {
+        uiView.updateSession(session)
+    }
+
+    final class PreviewLayerUIView: UIView {
+        override class var layerClass: AnyClass {
+            AVCaptureVideoPreviewLayer.self
+        }
+
+        var previewLayer: AVCaptureVideoPreviewLayer {
+            layer as! AVCaptureVideoPreviewLayer
+        }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            previewLayer.videoGravity = .resizeAspect
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            configureMirroring()
+        }
+
+        func updateSession(_ session: AVCaptureSession) {
+            if previewLayer.session !== session {
+                previewLayer.session = session
+            }
+            configureMirroring()
+        }
+
+        private func configureMirroring() {
+            guard let connection = previewLayer.connection else { return }
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = true
+            }
+        }
+    }
+}
+
+/// Clean 3-step guided calibration card (`Neutral` -> `Nod` -> `Shake` -> `Completed`).
+struct HandsFreeCalibrationCard: View {
+    var headPoseService: UnifiedHeadPoseService
+
+    private let readyBlue = Color(red: 0.20, green: 0.56, blue: 0.98)
+    private let activeEmerald = Color(red: 0.15, green: 0.68, blue: 0.43)
+    private let warningAmber = Color(red: 0.88, green: 0.60, blue: 0.15)
+    private let errorCoral = Color(red: 0.90, green: 0.29, blue: 0.27)
+
+    private var sourceLabel: String {
+        if headPoseService.activeSource != .none {
+            return headPoseService.activeSource.label
+        }
+        return headPoseService.sourceMode == .airPodsOnly ? "AirPods" : "Camera"
+    }
+
+    private var sourceSymbol: String {
+        if headPoseService.activeSource != .none {
+            return headPoseService.activeSource.symbolName
+        }
+        return headPoseService.sourceMode == .airPodsOnly ? "airpodspro" : "camera"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Label("Guided Calibration", systemImage: "scope")
+                    .font(.headline)
+
+                Spacer()
+
+                Label(sourceLabel, systemImage: sourceSymbol)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+
+                Button("Cancel") {
+                    headPoseService.cancelGuidedCalibration()
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            stepContent
+
+            if headPoseService.status == .noFace || headPoseService.status == .permissionDenied || headPoseService.status == .cameraUnavailable {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                    Text(statusHintText)
+                        .font(.caption2.weight(.medium))
+                }
+                .foregroundStyle(headPoseService.status == .noFace ? warningAmber : errorCoral)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: 340)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+    }
+
+    @ViewBuilder
+    private var stepContent: some View {
+        switch headPoseService.calibrationStep {
+        case .idle:
+            EmptyView()
+
+        case .neutral(let progress):
+            VStack(alignment: .leading, spacing: 10) {
+                stepBadge(step: 1, title: "Hold still looking comfortably forward")
+                ProgressView(value: min(1.0, max(0.0, progress)))
+                    .tint(readyBlue)
+                Text("Centering your resting head pose…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+        case .nod(let progress, let peakAmplitude):
+            let dipStrength = min(1.0, max(0.0, peakAmplitude / 0.14))
+            VStack(alignment: .leading, spacing: 10) {
+                stepBadge(step: 2, title: "Nod down comfortably once or twice")
+                ProgressView(value: min(1.0, max(0.0, progress)))
+                    .tint(readyBlue)
+                HStack(spacing: 8) {
+                    Text("Nod peak")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(activeEmerald)
+                                .frame(width: max(6, proxy.size.width * dipStrength))
+                        }
+                    }
+                    .frame(height: 6)
+                }
+            }
+
+        case .shake(let progress, let peakSpan):
+            let spanStrength = min(1.0, max(0.0, peakSpan / 0.36))
+            VStack(alignment: .leading, spacing: 10) {
+                stepBadge(step: 3, title: "Shake left & right naturally")
+                ProgressView(value: min(1.0, max(0.0, progress)))
+                    .tint(readyBlue)
+                HStack(spacing: 8) {
+                    Text("Shake span")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(readyBlue)
+                                .frame(width: max(6, proxy.size.width * spanStrength))
+                        }
+                    }
+                    .frame(height: 6)
+                }
+            }
+
+        case .completed(let calibration):
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(activeEmerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Calibrated!")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Saved personal thresholds for \(sourceLabel)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    thresholdPill(label: "Nod", value: String(format: "%.3f rad", calibration.nodThreshold))
+                    thresholdPill(label: "Shake", value: String(format: "%.3f rad", calibration.shakeThreshold))
+                }
+
+                HStack(spacing: 10) {
+                    Button("Redo") {
+                        headPoseService.startGuidedCalibration()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("Done") {
+                        headPoseService.cancelGuidedCalibration()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+    }
+
+    private func stepBadge(step: Int, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Step \(step)/3")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(readyBlue)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func thresholdPill(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var statusHintText: String {
+        switch headPoseService.status {
+        case .noFace:
+            return headPoseService.activeSource == .airPods ? "Connect Spatial AirPods to continue" : "Center your face in front of the camera"
+        case .permissionDenied:
+            return "Permission denied — enable access in iOS Settings"
+        case .cameraUnavailable:
+            return headPoseService.activeSource == .airPods ? "AirPods motion unavailable" : "Front camera unavailable"
+        default:
+            return ""
         }
     }
 }

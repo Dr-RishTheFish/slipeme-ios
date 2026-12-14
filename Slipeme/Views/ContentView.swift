@@ -24,12 +24,13 @@ struct ContentView: View {
     }
 
     private var shouldPauseHandsFree: Bool {
-        scenePhase != .active
+        let isCalibrating = headPoseService.calibrationStep != .idle
+        return scenePhase != .active
             || viewModel.showTrashQueue
             || viewModel.showQuickSortSheet
             || viewModel.isScanning
             || viewModel.isCommittingTrash
-            || viewModel.filteredDeck.isEmpty
+            || (!isCalibrating && viewModel.filteredDeck.isEmpty)
     }
 
     private var relevantFilters: [iOSDeckFilter] {
@@ -65,6 +66,29 @@ struct ContentView: View {
 
                 mainStage
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(headPoseService)
+                    .overlay {
+                        if headPoseService.calibrationStep != .idle {
+                            ZStack {
+                                Color.black.opacity(0.18)
+                                    .ignoresSafeArea()
+                                HandsFreeCalibrationCard(headPoseService: headPoseService)
+                                    .padding(20)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if headPoseService.isEnabled,
+                           headPoseService.activeSource == .camera,
+                           !headPoseService.isPaused,
+                           (!viewModel.filteredDeck.isEmpty || headPoseService.calibrationStep != .idle) {
+                            CameraFaceMappingOverlayCard(headPoseService: headPoseService)
+                                .padding(.top, 8)
+                                .padding(.trailing, 14)
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
+                    }
             }
         }
         .sheet(isPresented: $viewModel.showTrashQueue) {
