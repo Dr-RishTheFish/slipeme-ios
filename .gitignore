@@ -1,0 +1,21 @@
+# Xcode & iOS Build Artifacts
+build/
+DerivedData/
+*.xcresult
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.moved-aside
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+
+# macOS & Editor Metadata
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+*.swp
+*~
+.vscode/
+.idea/
