@@ -114,9 +114,6 @@ Slipeme/
     ├── HandsFreeViews.swift         # AirPods/Camera toolbar popover & 2D reactive tilt reticle
     └── QuickLookSheet.swift         # QLPreviewController wrapper
 ```
-
-For AI coding agents or contributors, see [HANDOFF.md](HANDOFF.md) for a full symbol index and test guide.
-
 ---
 
 ## Privacy
