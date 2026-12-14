@@ -59,7 +59,7 @@ xcrun simctl launch booted com.slipeme.ios
 ### ViewModel (`Slipeme/ViewModels/`)
 | File | Lines | Key Symbols |
 |---|---|---|
-| `iOSDeckViewModel.swift` | 896 | `PhotoAlbumSummary`, `iOSDeckViewModel` (`@MainActor @Observable`). Manages `sourceKind`, `activeFilter`, `filteredDeck`, `stagedForTrash`, `keptItems`, `skippedItems`, `movedItems`, full reversible `undo()` stack, `commitTrash()` (`PHAssetChangeRequest.deleteAssets` / `FileManager.trashItem`), `keepPairedFolderAndStageArchive(_:)`, `moveFileItem(_:to:)`, `addPhotoItem(_:toAlbumID:)`, and `createAlbumAndAddPhotoItem(_:albumTitle:)`. |
+| `iOSDeckViewModel.swift` | 920 | `PhotoAlbumSummary`, `iOSDeckViewModel` (`@MainActor @Observable`). Manages `sourceKind`, `activeFilter`, `filteredDeck`, `stagedForTrash`, `keptItems`, `skippedItems`, `movedItems`, full reversible `undo()` stack, `commitTrash()` (`PHAssetChangeRequest.deleteAssets` / `FileManager.trashItem`), `keepPairedFolderAndStageArchive(_:)`, `moveFileItem(_:to:)`, `addPhotoItem(_:toAlbumID:)`, and `createAlbumAndAddPhotoItem(_:albumTitle:)`, with `nonisolated` `Task.detached` PhotoKit mutation helpers. |
 
 ### Views (`Slipeme/Views/`)
 | File | Lines | Key Symbols |
@@ -83,5 +83,6 @@ xcrun simctl launch booted com.slipeme.ios
 
 ## 3. Conventions & Gotchas
 - **Keep `project.yml` authoritative:** Run `xcodegen generate` after adding/moving Swift files.
+- **Swift 6 + `PHPhotoLibrary.performChanges` (Critical):** Never call `PHPhotoLibrary.shared().performChanges { ... }` directly inside a `@MainActor`-isolated method or inherited `Task`. In Swift 6, the closure inherits `@MainActor` isolation and crashes with `EXC_BREAKPOINT` / `_dispatch_assert_queue_fail` when PhotoKit runs it on `com.apple.PHPhotoLibrary.transaction.high`. Always wrap PhotoKit fetches + `performChanges` inside `nonisolated` `Task.detached` static helpers (see `deletePhotoAssets`, `addPhotoAsset`, `createPhotoAlbum`, and `removePhotoAsset` in `iOSDeckViewModel.swift`).
 - **Privacy keys are mandatory:** Removing `NSMotionUsageDescription` crashes `CMHeadphoneMotionManager` on launch of updates; removing `NSPhotoLibraryUsageDescription` or `NSCameraUsageDescription` crashes `PhotoKit` / `AVCaptureSession`.
-- **Hardware testing note:** iOS Simulator passes all `CoreMotion` pure logic & `HeadGestureClassifier` tests, while live `CMHeadphoneMotionManager` AirPods streaming and front camera `AVCaptureSession` require a physical iPhone with Spatial AirPods connected.
+- **Physical device deployment:** Select your Personal Team in Xcode (**Signing & Capabilities**) and deploy via `⌘R` or `xcodebuild -destination 'id=<UDID>' -allowProvisioningUpdates build` + `xcrun devicectl device install app` / `process launch`. Live `CMHeadphoneMotionManager` AirPods tracking and `PHPhotoLibrary` deletion are verified on physical iPhone hardware (`iPhone 18 Pro Max`, iOS 27.2.1), while unit tests run on iPhone 16 Pro Simulator.
