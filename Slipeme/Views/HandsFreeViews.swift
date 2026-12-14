@@ -702,6 +702,7 @@ struct CameraFaceMappingOverlayCard: View {
                     }
                     .padding(5)
                 }
+                .frame(width: previewWidth, height: previewHeight)
             } else {
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
