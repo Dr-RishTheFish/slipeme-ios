@@ -123,22 +123,22 @@ public enum HeadGestureSensitivity: String, CaseIterable, Identifiable, Sendable
     public var shakeThreshold: Double {
         switch self {
         case .responsive:
-            return 0.12
+            return 0.14
         case .balanced:
-            return 0.16
+            return 0.18
         case .deliberate:
-            return 0.21
+            return 0.24
         }
     }
 
     public var nodThreshold: Double {
         switch self {
         case .responsive:
-            return 0.055
+            return 0.070
         case .balanced:
-            return 0.075
+            return 0.095
         case .deliberate:
-            return 0.105
+            return 0.130
         }
     }
 
@@ -167,11 +167,11 @@ public enum HeadGestureSensitivity: String, CaseIterable, Identifiable, Sendable
     public var cooldown: TimeInterval {
         switch self {
         case .responsive:
-            return 0.95
+            return 1.00
         case .balanced:
-            return 1.15
+            return 1.25
         case .deliberate:
-            return 1.35
+            return 1.45
         }
     }
 }
@@ -275,8 +275,12 @@ public final class HeadGestureClassifier {
     public static let lookAwayHoldDuration: TimeInterval = 0.40
     public static let calibrationDuration: TimeInterval = 0.40
     public static let guidedNeutralDuration: TimeInterval = 0.80
-    public static let guidedNodDuration: TimeInterval = 1.60
-    public static let guidedShakeDuration: TimeInterval = 1.60
+    public static let guidedNodDipEntryThreshold: Double = 0.050
+    public static let guidedNodMaxHoldDuration: TimeInterval = 0.90
+    public static let guidedShakeSideExcursion: Double = 0.08
+    public static let guidedShakeMinSpan: Double = 0.18
+    public static let guidedShakeSettleDuration: TimeInterval = 0.25
+    public static let guidedShakeSettleTolerance: Double = 0.07
     public static let idleAdaptationThreshold: Double = 0.032
     public static let idleBaselineAlpha: Double = 0.02
     public static let emaAlpha: Double = 0.48
@@ -300,8 +304,8 @@ public final class HeadGestureClassifier {
     private enum GuidedPhase: Equatable {
         case idle
         case neutral(startTime: TimeInterval?)
-        case nod(startTime: TimeInterval, peakAmplitude: Double)
-        case shake(startTime: TimeInterval, nodPeak: Double, minYaw: Double, maxYaw: Double)
+        case nod(dipsCompleted: Int, inDip: Bool, needsNeutralReset: Bool, currentDipPeak: Double, maxDipPeak: Double, dipStartTime: TimeInterval?)
+        case shake(nodPeak: Double, anchorYaw: Double, minYaw: Double, maxYaw: Double, peakSpan: Double, reversalDetectedAt: TimeInterval?)
     }
 
     public var sensitivity: HeadGestureSensitivity
@@ -414,7 +418,7 @@ public final class HeadGestureClassifier {
                     isCooldown: true,
                     calibrationStep: .neutral(progress: 0)
                 )
-            case .nod(_, let peakAmplitude):
+            case .nod(let dipsCompleted, _, _, _, let maxDipPeak, _):
                 inNoFaceState = true
                 return HeadGestureClassifierOutput(
                     event: nil,
@@ -422,18 +426,18 @@ public final class HeadGestureClassifier {
                     dyaw: 0,
                     dpitch: 0,
                     isCooldown: true,
-                    calibrationStep: .nod(progress: 0, peakAmplitude: peakAmplitude)
+                    calibrationStep: .nod(progress: Double(dipsCompleted) / 2.0, peakAmplitude: maxDipPeak)
                 )
-            case .shake(_, _, let minYaw, let maxYaw):
+            case .shake(_, _, _, _, let peakSpan, let reversalDetectedAt):
                 inNoFaceState = true
-                let span = (minYaw.isFinite && maxYaw.isFinite) ? max(0, maxYaw - minYaw) : 0
+                let progress = reversalDetectedAt != nil ? 0.85 : 0.0
                 return HeadGestureClassifierOutput(
                     event: nil,
                     status: .noFace,
                     dyaw: 0,
                     dpitch: 0,
                     isCooldown: true,
-                    calibrationStep: .shake(progress: 0, peakSpan: span)
+                    calibrationStep: .shake(progress: progress, peakSpan: peakSpan)
                 )
             }
         }
@@ -627,7 +631,14 @@ public final class HeadGestureClassifier {
             smoothedDyaw = 0
             smoothedDpitch = 0
             hasSmoothedSample = false
-            guidedPhase = .nod(startTime: sample.timestamp, peakAmplitude: 0)
+            guidedPhase = .nod(
+                dipsCompleted: 0,
+                inDip: false,
+                needsNeutralReset: false,
+                currentDipPeak: 0,
+                maxDipPeak: 0,
+                dipStartTime: nil
+            )
 
             return HeadGestureClassifierOutput(
                 event: nil,
@@ -639,17 +650,49 @@ public final class HeadGestureClassifier {
                 calibrationStep: .nod(progress: 0, peakAmplitude: 0)
             )
 
-        case .nod(let startTime, let previousPeak):
+        case .nod(var dipsCompleted, var inDip, var needsNeutralReset, var currentDipPeak, var maxDipPeak, var dipStartTime):
             let (dyaw, dpitch) = updateSmoothedDeltas(sample)
-            let dipAmplitude = max(-dpitch, 0)
-            let updatedPeak = max(previousPeak, dipAmplitude)
-
-            let elapsed = max(0, sample.timestamp - startTime)
-            let progress = min(1.0, elapsed / Self.guidedNodDuration)
             let trackingStatus = HeadPoseStatus.tracking(dx: dyaw, dy: dpitch)
+            let dipMagnitude = -dpitch
 
-            if elapsed < Self.guidedNodDuration - 1e-6 {
-                guidedPhase = .nod(startTime: startTime, peakAmplitude: updatedPeak)
+            if needsNeutralReset {
+                if dipMagnitude < Self.guidedNodDipEntryThreshold {
+                    needsNeutralReset = false
+                }
+            } else if !inDip {
+                if dipMagnitude >= Self.guidedNodDipEntryThreshold {
+                    inDip = true
+                    currentDipPeak = dipMagnitude
+                    dipStartTime = sample.timestamp
+                }
+            } else {
+                if let start = dipStartTime, sample.timestamp - start > Self.guidedNodMaxHoldDuration {
+                    inDip = false
+                    needsNeutralReset = true
+                    currentDipPeak = 0
+                    dipStartTime = nil
+                } else {
+                    currentDipPeak = max(currentDipPeak, dipMagnitude)
+                    let reboundThreshold = currentDipPeak - max(0.025, currentDipPeak * 0.45)
+                    if dipMagnitude <= reboundThreshold {
+                        dipsCompleted += 1
+                        maxDipPeak = max(maxDipPeak, currentDipPeak)
+                        inDip = false
+                        currentDipPeak = 0
+                        dipStartTime = nil
+                    }
+                }
+            }
+
+            if dipsCompleted >= 2 {
+                guidedPhase = .shake(
+                    nodPeak: maxDipPeak,
+                    anchorYaw: dyaw,
+                    minYaw: dyaw,
+                    maxYaw: dyaw,
+                    peakSpan: 0,
+                    reversalDetectedAt: nil
+                )
                 return HeadGestureClassifierOutput(
                     event: nil,
                     status: trackingStatus,
@@ -657,11 +700,18 @@ public final class HeadGestureClassifier {
                     dpitch: dpitch,
                     nodProgress: 0,
                     isCooldown: true,
-                    calibrationStep: .nod(progress: progress, peakAmplitude: updatedPeak)
+                    calibrationStep: .shake(progress: 0, peakSpan: 0)
                 )
             }
 
-            guidedPhase = .shake(startTime: sample.timestamp, nodPeak: updatedPeak, minYaw: dyaw, maxYaw: dyaw)
+            guidedPhase = .nod(
+                dipsCompleted: dipsCompleted,
+                inDip: inDip,
+                needsNeutralReset: needsNeutralReset,
+                currentDipPeak: currentDipPeak,
+                maxDipPeak: maxDipPeak,
+                dipStartTime: dipStartTime
+            )
             return HeadGestureClassifierOutput(
                 event: nil,
                 status: trackingStatus,
@@ -669,44 +719,74 @@ public final class HeadGestureClassifier {
                 dpitch: dpitch,
                 nodProgress: 0,
                 isCooldown: true,
-                calibrationStep: .shake(progress: 0, peakSpan: 0)
+                calibrationStep: .nod(
+                    progress: Double(dipsCompleted) / 2.0,
+                    peakAmplitude: maxDipPeak
+                )
             )
 
-        case .shake(let startTime, let nodPeak, let prevMinYaw, let prevMaxYaw):
+        case .shake(let nodPeak, let anchorYaw, var minYaw, var maxYaw, var peakSpan, var reversalDetectedAt):
             let (dyaw, dpitch) = updateSmoothedDeltas(sample)
-            let minYaw = min(prevMinYaw, dyaw)
-            let maxYaw = max(prevMaxYaw, dyaw)
-            let span = max(0, maxYaw - minYaw)
-
-            let elapsed = max(0, sample.timestamp - startTime)
-            let progress = min(1.0, elapsed / Self.guidedShakeDuration)
             let trackingStatus = HeadPoseStatus.tracking(dx: dyaw, dy: dpitch)
 
-            if elapsed < Self.guidedShakeDuration - 1e-6 {
-                guidedPhase = .shake(startTime: startTime, nodPeak: nodPeak, minYaw: minYaw, maxYaw: maxYaw)
-                return HeadGestureClassifierOutput(
-                    event: nil,
-                    status: trackingStatus,
-                    dyaw: dyaw,
-                    dpitch: dpitch,
-                    nodProgress: 0,
-                    isCooldown: true,
-                    calibrationStep: .shake(progress: progress, peakSpan: span)
-                )
+            minYaw = min(minYaw, dyaw)
+            maxYaw = max(maxYaw, dyaw)
+            peakSpan = max(peakSpan, maxYaw - minYaw)
+
+            let movedLeft = (anchorYaw - minYaw) >= Self.guidedShakeSideExcursion
+            let movedRight = (maxYaw - anchorYaw) >= Self.guidedShakeSideExcursion
+            let hasBothSides = movedLeft && movedRight && peakSpan >= Self.guidedShakeMinSpan
+
+            if hasBothSides && reversalDetectedAt == nil {
+                reversalDetectedAt = sample.timestamp
             }
 
-            let calibratedNod = min(0.14, max(0.035, nodPeak * 0.58))
-            let calibratedShake = min(0.24, max(0.08, span * 0.34))
-            let calibration = PersonalHeadCalibration(
-                nodThreshold: calibratedNod,
-                shakeThreshold: calibratedShake,
-                calibratedAt: .now
+            if let reversalTime = reversalDetectedAt {
+                let elapsedSinceReversal = sample.timestamp - reversalTime
+                let settledNearAnchor = abs(dyaw - anchorYaw) <= Self.guidedShakeSettleTolerance
+                if elapsedSinceReversal >= Self.guidedShakeSettleDuration || settledNearAnchor {
+                    let calibratedNod = min(0.16, max(0.065, nodPeak * 0.65))
+                    let calibratedShake = min(0.26, max(0.11, peakSpan * 0.38))
+                    let calibration = PersonalHeadCalibration(
+                        nodThreshold: calibratedNod,
+                        shakeThreshold: calibratedShake,
+                        calibratedAt: .now
+                    )
+                    customCalibration = calibration
+                    guidedPhase = .idle
+                    ringBuffer.removeAll(keepingCapacity: false)
+                    nodPhase = .neutral
+                    cooldownUntil = sample.timestamp + sensitivity.cooldown
+
+                    return HeadGestureClassifierOutput(
+                        event: nil,
+                        status: trackingStatus,
+                        dyaw: dyaw,
+                        dpitch: dpitch,
+                        nodProgress: 0,
+                        isCooldown: true,
+                        calibrationStep: .completed(calibration)
+                    )
+                }
+            }
+
+            guidedPhase = .shake(
+                nodPeak: nodPeak,
+                anchorYaw: anchorYaw,
+                minYaw: minYaw,
+                maxYaw: maxYaw,
+                peakSpan: peakSpan,
+                reversalDetectedAt: reversalDetectedAt
             )
-            customCalibration = calibration
-            guidedPhase = .idle
-            ringBuffer.removeAll(keepingCapacity: false)
-            nodPhase = .neutral
-            cooldownUntil = sample.timestamp + sensitivity.cooldown
+
+            let progress: Double
+            if reversalDetectedAt != nil {
+                progress = 0.85
+            } else if movedLeft || movedRight {
+                progress = 0.45
+            } else {
+                progress = 0.0
+            }
 
             return HeadGestureClassifierOutput(
                 event: nil,
@@ -715,7 +795,7 @@ public final class HeadGestureClassifier {
                 dpitch: dpitch,
                 nodProgress: 0,
                 isCooldown: true,
-                calibrationStep: .completed(calibration)
+                calibrationStep: .shake(progress: progress, peakSpan: peakSpan)
             )
         }
     }
@@ -927,24 +1007,26 @@ public final class HeadGestureClassifier {
                 isCooldown: true,
                 calibrationStep: .neutral(progress: 0)
             )
-        case .nod(_, let peakAmplitude):
+        case .nod(let dipsCompleted, _, _, _, let maxDipPeak, _):
             return HeadGestureClassifierOutput(
                 event: nil,
                 status: inNoFaceState ? .noFace : .tracking(dx: smoothedDyaw, dy: smoothedDpitch),
                 dyaw: smoothedDyaw,
                 dpitch: smoothedDpitch,
                 isCooldown: true,
-                calibrationStep: .nod(progress: 0, peakAmplitude: peakAmplitude)
+                calibrationStep: .nod(progress: Double(dipsCompleted) / 2.0, peakAmplitude: maxDipPeak)
             )
-        case .shake(_, _, let minYaw, let maxYaw):
-            let span = max(0, maxYaw - minYaw)
+        case .shake(_, let anchorYaw, let minYaw, let maxYaw, let peakSpan, let reversalDetectedAt):
+            let movedLeft = (anchorYaw - minYaw) >= Self.guidedShakeSideExcursion
+            let movedRight = (maxYaw - anchorYaw) >= Self.guidedShakeSideExcursion
+            let progress: Double = reversalDetectedAt != nil ? 0.85 : ((movedLeft || movedRight) ? 0.45 : 0.0)
             return HeadGestureClassifierOutput(
                 event: nil,
                 status: inNoFaceState ? .noFace : .tracking(dx: smoothedDyaw, dy: smoothedDpitch),
                 dyaw: smoothedDyaw,
                 dpitch: smoothedDpitch,
                 isCooldown: true,
-                calibrationStep: .shake(progress: 0, peakSpan: span)
+                calibrationStep: .shake(progress: progress, peakSpan: peakSpan)
             )
         }
 

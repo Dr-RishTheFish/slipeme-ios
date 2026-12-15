@@ -96,22 +96,22 @@ struct AirPodsAndHeadGestureTests {
         #expect(ActiveTrackingSource.camera.symbolName == "camera")
     }
 
-    @Test("Sensitivity presets match exact Double-Nod and Shake parameters")
+    @Test("Sensitivity presets match exact v2.0 Double-Nod and Shake parameters")
     func sensitivityPresetsMatchSpec() {
-        #expect(HeadGestureSensitivity.responsive.shakeThreshold == 0.12)
-        #expect(HeadGestureSensitivity.responsive.nodThreshold == 0.055)
+        #expect(HeadGestureSensitivity.responsive.shakeThreshold == 0.14)
+        #expect(HeadGestureSensitivity.responsive.nodThreshold == 0.070)
         #expect(HeadGestureSensitivity.responsive.window == 0.90)
-        #expect(HeadGestureSensitivity.responsive.cooldown == 0.95)
+        #expect(HeadGestureSensitivity.responsive.cooldown == 1.00)
 
-        #expect(HeadGestureSensitivity.balanced.shakeThreshold == 0.16)
-        #expect(HeadGestureSensitivity.balanced.nodThreshold == 0.075)
+        #expect(HeadGestureSensitivity.balanced.shakeThreshold == 0.18)
+        #expect(HeadGestureSensitivity.balanced.nodThreshold == 0.095)
         #expect(HeadGestureSensitivity.balanced.window == 0.80)
-        #expect(HeadGestureSensitivity.balanced.cooldown == 1.15)
+        #expect(HeadGestureSensitivity.balanced.cooldown == 1.25)
 
-        #expect(HeadGestureSensitivity.deliberate.shakeThreshold == 0.21)
-        #expect(HeadGestureSensitivity.deliberate.nodThreshold == 0.105)
+        #expect(HeadGestureSensitivity.deliberate.shakeThreshold == 0.24)
+        #expect(HeadGestureSensitivity.deliberate.nodThreshold == 0.130)
         #expect(HeadGestureSensitivity.deliberate.window == 0.75)
-        #expect(HeadGestureSensitivity.deliberate.cooldown == 1.35)
+        #expect(HeadGestureSensitivity.deliberate.cooldown == 1.45)
     }
 
     @Test("Double-nod requires downward-first dip, sets nodProgress == 1, triggers .nodYes, and rejects chin-up-first")
@@ -119,25 +119,22 @@ struct AirPodsAndHeadGestureTests {
         let classifier = HeadGestureClassifier(sensitivity: .balanced)
         let t1 = calibrate(classifier)
 
-        // Chin-up first (+pitch) does not start a nod
         let chinUp = runPhases(classifier, startTime: t1, phases: [
-            (yaw: 0.0, pitch: 0.18, frames: 4),
+            (yaw: 0.0, pitch: 0.20, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4)
         ])
         #expect(chinUp.outputs.compactMap(\.event).isEmpty)
         #expect(chinUp.outputs.allSatisfy { $0.nodProgress == 0 })
 
-        // First downward dip + rebound advances nodProgress == 1 without triggering
         let firstDip = runPhases(classifier, startTime: chinUp.nextTime, phases: [
-            (yaw: 0.0, pitch: -0.16, frames: 4),
+            (yaw: 0.0, pitch: -0.18, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4)
         ])
         #expect(firstDip.outputs.compactMap(\.event).isEmpty)
         #expect(firstDip.outputs.contains { $0.nodProgress == 1 })
 
-        // Second downward dip + rebound triggers .nodYes
         let secondDip = runPhases(classifier, startTime: firstDip.nextTime, phases: [
-            (yaw: 0.0, pitch: -0.16, frames: 4),
+            (yaw: 0.0, pitch: -0.18, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4)
         ])
         let nodOutputs = secondDip.outputs.filter { $0.event == .nodYes }
@@ -151,25 +148,22 @@ struct AirPodsAndHeadGestureTests {
         let classifier = HeadGestureClassifier(sensitivity: .balanced)
         let t1 = calibrate(classifier)
 
-        // One-way glance without negative excursion -> nil
         let glance = runPhases(classifier, startTime: t1, phases: [
-            (yaw: 0.30, pitch: 0.0, frames: 6),
+            (yaw: 0.32, pitch: 0.0, frames: 6),
             (yaw: 0.0, pitch: 0.0, frames: 6)
         ])
         #expect(glance.outputs.compactMap(\.event).isEmpty)
 
-        // Equal-amplitude diagonal oscillation -> rejected
         let diagonal = runPhases(classifier, startTime: glance.nextTime, phases: [
-            (yaw: 0.28, pitch: 0.28, frames: 5),
-            (yaw: -0.28, pitch: -0.28, frames: 5),
+            (yaw: 0.30, pitch: 0.30, frames: 5),
+            (yaw: -0.30, pitch: -0.30, frames: 5),
             (yaw: 0.0, pitch: 0.0, frames: 5)
         ])
         #expect(diagonal.outputs.compactMap(\.event).isEmpty)
 
-        // Off-center shake with mild vertical tilt (pitchSpan < yawSpan * 0.90) -> .shakeNo
         let tiltedShake = runPhases(classifier, startTime: diagonal.nextTime + 0.90, phases: [
-            (yaw: -0.16, pitch: 0.05, frames: 4),
-            (yaw: 0.28, pitch: -0.05, frames: 4),
+            (yaw: -0.18, pitch: 0.05, frames: 4),
+            (yaw: 0.32, pitch: -0.05, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 3)
         ])
         #expect(tiltedShake.outputs.compactMap(\.event) == [.shakeNo])
@@ -180,7 +174,6 @@ struct AirPodsAndHeadGestureTests {
         let classifier = HeadGestureClassifier(sensitivity: .balanced)
         let t1 = calibrate(classifier)
 
-        // Brief wide excursion (< 0.40s) does not reset tracking
         let briefWide = runPhases(classifier, startTime: t1, phases: [
             (yaw: 1.02, pitch: 0.0, frames: 6)
         ])
@@ -195,25 +188,23 @@ struct AirPodsAndHeadGestureTests {
             Issue.record("Expected brief wide yaw < 0.40s to remain in tracking state")
         }
 
-        // Trigger double-nod and verify 1.15s cooldown suppresses immediate repeat
         let firstNod = runPhases(classifier, startTime: briefWide.nextTime + frameStep, phases: [
-            (yaw: 0.0, pitch: -0.16, frames: 4),
+            (yaw: 0.0, pitch: -0.18, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4),
-            (yaw: 0.0, pitch: -0.16, frames: 4),
+            (yaw: 0.0, pitch: -0.18, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4)
         ])
         #expect(firstNod.outputs.compactMap(\.event) == [.nodYes])
 
         let insideCooldown = runPhases(classifier, startTime: firstNod.nextTime, phases: [
-            (yaw: 0.0, pitch: -0.18, frames: 4),
+            (yaw: 0.0, pitch: -0.20, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4),
-            (yaw: 0.0, pitch: -0.18, frames: 4),
+            (yaw: 0.0, pitch: -0.20, frames: 4),
             (yaw: 0.0, pitch: 0.0, frames: 4)
         ])
         #expect(insideCooldown.outputs.compactMap(\.event).isEmpty)
         #expect(insideCooldown.outputs.allSatisfy { $0.isCooldown })
 
-        // Sustained look-away (> 0.92 rad held >= 0.40s) enters .pausedLookingAway
         let sustainedLookAway = runPhases(
             classifier,
             startTime: firstNod.nextTime + HeadGestureSensitivity.balanced.cooldown + 0.10,
@@ -222,8 +213,8 @@ struct AirPodsAndHeadGestureTests {
         #expect(sustainedLookAway.outputs.last?.status == .pausedLookingAway)
     }
 
-    @Test("3-step guided calibration overrides defaults and suppresses swipes during calibration")
-    func guidedCalibrationFlowAndCustomThresholds() throws {
+    @Test("Gesture-gated guided calibration waits indefinitely during .nod/.shake and clamps personal floors")
+    func gestureGatedCalibrationWaitsAndClampsFloors() throws {
         let classifier = HeadGestureClassifier(sensitivity: .deliberate)
         classifier.startGuidedCalibration()
 
@@ -236,64 +227,98 @@ struct AirPodsAndHeadGestureTests {
             t += frameStep
         }
 
-        // Step 2: Nod dip for 1.65s
-        var sawNodStep = false
-        let nodEnd = t + 1.65
-        var nodFrame = 0
-        while t <= nodEnd {
-            let pitchDelta: Double = (nodFrame >= 5 && nodFrame < 14) ? -0.075 : 0.0
-            let out = classifier.process(HeadPoseSample(timestamp: t, yaw: 0.04, pitch: -0.02 + pitchDelta, confidence: 1.0))
+        // Step 2 (.nod): Feeding 4.0s of neutral frames MUST keep calibration in .nod(progress: 0.0) indefinitely
+        let idleNodEnd = t + 4.0
+        var lastIdleNod: HeadGestureClassifierOutput?
+        while t <= idleNodEnd {
+            let out = classifier.process(HeadPoseSample(timestamp: t, yaw: 0.04, pitch: -0.02, confidence: 1.0))
             outputs.append(out)
-            if case .nod = out.calibrationStep { sawNodStep = true }
-            nodFrame += 1
+            lastIdleNod = out
             t += frameStep
         }
-        #expect(sawNodStep)
+        #expect(lastIdleNod?.calibrationStep == .nod(progress: 0.0, peakAmplitude: 0.0))
 
-        // Step 3: Shake span for 1.65s+
-        var sawShakeStep = false
-        var completedCal: PersonalHeadCalibration?
-        let shakeEnd = t + 1.75
-        var shakeFrame = 0
-        while t <= shakeEnd {
-            let yawDelta: Double
-            if shakeFrame >= 5 && shakeFrame < 14 {
-                yawDelta = -0.15
-            } else if shakeFrame >= 16 && shakeFrame < 25 {
-                yawDelta = 0.15
-            } else {
-                yawDelta = 0.0
-            }
-            let out = classifier.process(HeadPoseSample(timestamp: t, yaw: 0.04 + yawDelta, pitch: -0.02, confidence: 1.0))
+        // 1st gentle dip + rebound -> progress == 0.5
+        let firstCalDip = runPhases(classifier, startTime: t, phases: [
+            (yaw: 0.04, pitch: -0.02 - 0.080, frames: 5),
+            (yaw: 0.04, pitch: -0.02, frames: 5)
+        ])
+        outputs.append(contentsOf: firstCalDip.outputs)
+        t = firstCalDip.nextTime
+        if case .nod(let progress, let peak) = firstCalDip.outputs.last?.calibrationStep {
+            #expect(progress == 0.5)
+            #expect(peak >= 0.050)
+        } else {
+            Issue.record("Expected .nod(progress: 0.5) after 1st dip")
+        }
+
+        // 2nd gentle dip + rebound -> transitions cleanly to .shake(progress: 0.0)
+        let secondCalDip = runPhases(classifier, startTime: t, phases: [
+            (yaw: 0.04, pitch: -0.02 - 0.080, frames: 5),
+            (yaw: 0.04, pitch: -0.02, frames: 5)
+        ])
+        outputs.append(contentsOf: secondCalDip.outputs)
+        t = secondCalDip.nextTime
+        #expect(secondCalDip.outputs.contains {
+            if case .shake(let progress, _) = $0.calibrationStep { return progress == 0.0 }
+            return false
+        })
+
+        // Step 3 (.shake): Feeding 4.0s of neutral frames MUST stay in .shake(progress: 0.0) indefinitely
+        let idleShakeEnd = t + 4.0
+        var lastIdleShake: HeadGestureClassifierOutput?
+        while t <= idleShakeEnd {
+            let out = classifier.process(HeadPoseSample(timestamp: t, yaw: 0.04, pitch: -0.02, confidence: 1.0))
             outputs.append(out)
-            if case .shake = out.calibrationStep { sawShakeStep = true }
-            if case .completed(let cal) = out.calibrationStep {
-                completedCal = cal
-                t += frameStep
-                break
-            }
-            shakeFrame += 1
+            lastIdleShake = out
             t += frameStep
         }
-        #expect(sawShakeStep)
+        if case .shake(let progress, _) = lastIdleShake?.calibrationStep {
+            #expect(progress == 0.0)
+        } else {
+            Issue.record("Expected .shake(progress: 0.0) after 4.0s idle")
+        }
+
+        // Real two-sided shake + settle
+        var completedCal: PersonalHeadCalibration?
+        let shakeSchedule: [(yaw: Double, frames: Int)] = [
+            (0.04 - 0.12, 6),
+            (0.04 + 0.12, 6),
+            (0.04, 15)
+        ]
+        for segment in shakeSchedule where completedCal == nil {
+            for _ in 0..<segment.frames {
+                let out = classifier.process(
+                    HeadPoseSample(timestamp: t, yaw: segment.yaw, pitch: -0.02, confidence: 1.0)
+                )
+                outputs.append(out)
+                t += frameStep
+                if case .completed(let cal) = out.calibrationStep {
+                    completedCal = cal
+                    break
+                }
+            }
+        }
         let savedCal = try #require(completedCal)
         #expect(classifier.customCalibration == savedCal)
         #expect(outputs.compactMap(\.event).isEmpty)
         #expect(outputs.allSatisfy { $0.isCooldown })
 
+        #expect(savedCal.nodThreshold >= 0.065 && savedCal.nodThreshold <= 0.16)
+        #expect(savedCal.shakeThreshold >= 0.11 && savedCal.shakeThreshold <= 0.26)
         #expect(classifier.effectiveNodThreshold == savedCal.nodThreshold)
-        #expect(savedCal.nodThreshold < HeadGestureSensitivity.deliberate.nodThreshold)
         #expect(classifier.effectiveShakeThreshold == savedCal.shakeThreshold)
+        #expect(savedCal.nodThreshold < HeadGestureSensitivity.deliberate.nodThreshold)
         #expect(savedCal.shakeThreshold < HeadGestureSensitivity.deliberate.shakeThreshold)
 
-        // Subtle double-nod below deliberate threshold now triggers .nodYes (after post-calibration cooldown)
+        // Subtle double-nod below deliberate threshold (0.130) triggers after post-calibration cooldown
         let subtleNod = runPhases(
             classifier,
             startTime: t + HeadGestureSensitivity.deliberate.cooldown + 0.05,
             phases: [
-                (yaw: 0.04, pitch: -0.02 - 0.070, frames: 4),
+                (yaw: 0.04, pitch: -0.02 - 0.095, frames: 4),
                 (yaw: 0.04, pitch: -0.02, frames: 4),
-                (yaw: 0.04, pitch: -0.02 - 0.070, frames: 4),
+                (yaw: 0.04, pitch: -0.02 - 0.095, frames: 4),
                 (yaw: 0.04, pitch: -0.02, frames: 4)
             ]
         )
@@ -307,5 +332,6 @@ struct AirPodsAndHeadGestureTests {
         classifier.resetCalibration()
         #expect(classifier.customCalibration == nil)
         #expect(classifier.effectiveNodThreshold == HeadGestureSensitivity.deliberate.nodThreshold)
+        #expect(classifier.effectiveShakeThreshold == HeadGestureSensitivity.deliberate.shakeThreshold)
     }
 }

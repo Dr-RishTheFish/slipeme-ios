@@ -204,9 +204,9 @@ public final class UnifiedHeadPoseService {
             nodProgress = 0
             isReadyForGesture = false
             faceMapping = nil
-            pendingGuidedCalibration = false
-            if calibrationStep != .idle {
-                calibrationStep = .idle
+            if isGuidedCalibrationInProgress {
+                pendingGuidedCalibration = true
+                calibrationStep = .neutral(progress: 0)
             }
             if status != .permissionDenied && status != .cameraUnavailable {
                 status = .inactive
@@ -255,6 +255,8 @@ public final class UnifiedHeadPoseService {
         nodProgress = 0
         isReadyForGesture = false
 
+        guard !isPaused else { return }
+
         switch activeSource {
         case .airPods:
             motionWorker.startGuidedCalibration()
@@ -264,6 +266,15 @@ public final class UnifiedHeadPoseService {
             pendingGuidedCalibration = false
         case .none:
             applyActiveSource()
+        }
+    }
+
+    private var isGuidedCalibrationInProgress: Bool {
+        switch calibrationStep {
+        case .neutral, .nod, .shake:
+            return true
+        case .idle, .completed:
+            return false
         }
     }
 
@@ -407,7 +418,7 @@ public final class UnifiedHeadPoseService {
             nodProgress = 0
             isReadyForGesture = false
             motionWorker.startMotionUpdates()
-            if pendingGuidedCalibration {
+            if pendingGuidedCalibration || isGuidedCalibrationInProgress {
                 motionWorker.startGuidedCalibration()
                 pendingGuidedCalibration = false
             }
@@ -419,7 +430,7 @@ public final class UnifiedHeadPoseService {
         nodProgress = 0
         isReadyForGesture = false
         motionWorker.startMotionUpdates()
-        if pendingGuidedCalibration {
+        if pendingGuidedCalibration || isGuidedCalibrationInProgress {
             motionWorker.startGuidedCalibration()
             pendingGuidedCalibration = false
         }
@@ -483,7 +494,7 @@ public final class UnifiedHeadPoseService {
         cameraWorker.setSensitivity(sensitivity)
         cameraWorker.setPaused(isPaused)
         cameraWorker.start()
-        if pendingGuidedCalibration && !isPaused {
+        if !isPaused && (pendingGuidedCalibration || isGuidedCalibrationInProgress) {
             cameraWorker.startGuidedCalibration()
             pendingGuidedCalibration = false
         }
@@ -786,7 +797,7 @@ private final class HeadphoneMotionWorker: NSObject, CMHeadphoneMotionManagerDel
             isPaused = paused
             startingPose = nil
             steadyLookAwayStartTimestamp = nil
-            classifier.reset()
+            classifier.recenter()
         }
     }
 
@@ -1006,7 +1017,7 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
     func setPaused(_ paused: Bool) {
         stateLock.withLock {
             isPaused = paused
-            classifier.reset()
+            classifier.recenter()
         }
     }
 

@@ -423,11 +423,11 @@ struct HandsFreeToolbarControl: View {
     private func sensitivitySubtitle(for sensitivity: HeadGestureSensitivity) -> String {
         switch sensitivity {
         case .responsive:
-            return "Subtle motion (double-nod ~4° · shake ~7°)"
+            return "Subtle double-nod (~4.5°) · ~8° shake"
         case .balanced:
-            return "Natural motion (double-nod ~5° · shake ~9°)"
+            return "Natural double-nod (~6°) · ~11° shake"
         case .deliberate:
-            return "Intentional motion (double-nod ~7° · shake ~12°)"
+            return "Intentional double-nod (~8°) · ~14° shake"
         }
     }
 }
@@ -936,8 +936,11 @@ struct HandsFreeCalibrationCard: View {
 
         case .nod(let progress, let peakAmplitude):
             let dipStrength = min(1.0, max(0.0, peakAmplitude / 0.14))
+            let nodPrompt = progress >= 0.5
+                ? "1 of 2 nods detected — dip once more!"
+                : "Nod comfortably down & back up twice (0/2)"
             VStack(alignment: .leading, spacing: 10) {
-                stepBadge(step: 2, title: "Nod down comfortably once or twice")
+                stepBadge(step: 2, title: nodPrompt)
                 ProgressView(value: min(1.0, max(0.0, progress)))
                     .tint(readyBlue)
                 HStack(spacing: 8) {
@@ -959,8 +962,13 @@ struct HandsFreeCalibrationCard: View {
 
         case .shake(let progress, let peakSpan):
             let spanStrength = min(1.0, max(0.0, peakSpan / 0.36))
+            let shakePrompt = progress >= 0.8
+                ? "Got it — centering…"
+                : (progress >= 0.4
+                    ? "Great! Now swing the other way"
+                    : "Shake your head left & right once naturally")
             VStack(alignment: .leading, spacing: 10) {
-                stepBadge(step: 3, title: "Shake left & right naturally")
+                stepBadge(step: 3, title: shakePrompt)
                 ProgressView(value: min(1.0, max(0.0, progress)))
                     .tint(readyBlue)
                 HStack(spacing: 8) {
